@@ -155,6 +155,8 @@ const cedos = {
 
     syncEditability() {
         document.querySelectorAll('.module-view:not(#auto-module) input, .module-view:not(#auto-module) select, .module-view:not(#auto-module) textarea, #upload-section input').forEach(control => {
+            // Plot selection changes only the view, including during Auto runs.
+            if (control.closest('.objective-trend-options')) return;
             const module = control.closest('.module-view');
             const editable = module ? this.canEditSetup(module.id.replace('-module', '')) : this.canEditDataset();
             if (!editable && control.dataset.cedosLocked === undefined) {
@@ -329,6 +331,7 @@ export function initCEDOS(renderModule) {
     document.addEventListener('click', event => {
         const target = event.target.closest('button, .type-toggle, label[for="file-input"]');
         if (!target || target.closest('#auto-module, #cedos-extras')) return;
+        if (target.closest('.objective-trend-options')) return;
         if (target.classList.contains('module-btn') || target.classList.contains('tab-btn')
             || target.classList.contains('back-to-auto-btn') || target.id === 'export-main-btn'
             || target.id?.endsWith('-setup-download-btn')) return;
@@ -349,6 +352,7 @@ export function initCEDOS(renderModule) {
         }
     }, true);
     document.addEventListener('beforeinput', event => {
+        if (event.target.closest?.('.objective-trend-options')) return;
         const dataset = event.target.closest?.('#data-section');
         const manual = event.target.closest?.('.module-view');
         if ((dataset && !cedos.canEditDataset())

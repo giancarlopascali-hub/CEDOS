@@ -19,7 +19,7 @@ import {
     uniqueCategoricalChoices
 } from '../utils.js';
 import { updateAllConstraintsDropdowns } from './constraints.js';
-import { buildObjectiveTrendTraces } from './objective_trend.js';
+import { renderObjectiveTrend } from './objective_trend_view.js';
 
 /**
  * Safely parses a fetch Response as JSON.
@@ -2175,6 +2175,7 @@ export function renderTBOVisualization() {
     initTBOVisualizationDropdown();
 
     const viewType = document.getElementById('tbo-vis-type-select')?.value || 'trend';
+    document.getElementById('tbo-trend-options')?.classList.toggle('hidden', viewType !== 'trend');
     const trendPlotEl   = document.getElementById('tbo-trend-plot');
     const contourPlotEl = document.getElementById('tbo-contour-plot');
     const surfacePlotEl = document.getElementById('tbo-surface-plot');
@@ -2210,48 +2211,7 @@ export function renderTBOVisualization() {
 }
 
 function renderTBOTrendPlotOnly() {
-    const trendEl = document.getElementById('tbo-trend-plot');
-    if (!trendEl) return;
-
-    if (!window.currentColumns || !window.currentData || window.currentData.length === 0) {
-        try { Plotly.purge(trendEl); } catch(e) {}
-        trendEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary);"><i>No data loaded to display trend.</i></div>';
-        return;
-    }
-
-    const objCols = window.currentColumns.filter(c =>
-        window.columnRoles[c] === 'objective' &&
-        (window.objectiveConfigs && window.objectiveConfigs[c] ? window.objectiveConfigs[c].included !== false : true)
-    );
-
-    if (objCols.length === 0) {
-        try { Plotly.purge(trendEl); } catch(e) {}
-        trendEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary);"><i>No included objectives to display trend.</i></div>';
-        return;
-    }
-
-    const traces = buildObjectiveTrendTraces(window.currentColumns, window.currentData,
-        window.columnRoles, window.objectiveConfigs);
-
-    if (traces.length === 0) {
-        try { Plotly.purge(trendEl); } catch(e) {}
-        trendEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary);"><i>Selected objective column(s) contain no numeric data to display trend.</i></div>';
-        return;
-    }
-
-    try { Plotly.purge(trendEl); } catch(e) {}
-    trendEl.innerHTML = '';
-
-    Plotly.newPlot('tbo-trend-plot', traces, {
-        title:    objCols.length === 1 ? `Trend: ${objCols[0]}` : 'TransBO - Objectives Trend',
-        autosize: true,
-        height:   400,
-        margin:   { l: 60, r: 40, t: 80, b: 60 },
-        xaxis:    { title: 'Experiment (dataset row)' },
-        legend:   { orientation: 'h', y: -0.2, groupclick: 'toggleitem' }
-    }, { responsive: true });
-
-    setTimeout(() => { try { Plotly.Plots.resize('tbo-trend-plot'); } catch(e) {} }, 100);
+    void renderObjectiveTrend({ module: 'tbo', makeScopePayload: buildTBOSelectionPreviewPayload });
 }
 
 function renderTBOContourControls() {

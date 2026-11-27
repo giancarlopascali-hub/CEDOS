@@ -224,6 +224,16 @@
                         </select>
                     </div>
                 </div>
+                <div id="tbo-trend-options" class="objective-trend-options hidden">
+                    <div class="trend-selectors">
+                        <div class="tweak-item"><label for="tbo-trend-objective-select">Show</label><select id="tbo-trend-objective-select"></select></div>
+                        <div class="tweak-item"><label for="tbo-trend-scope-select">Dataset scope</label><select id="tbo-trend-scope-select"><option value="all">All data</option><option value="matches" selected>Current Prior matches</option></select></div>
+                        <button id="tbo-trend-reference-reset" class="btn secondary small" type="button" hidden>Reset score reference</button>
+                        <button id="tbo-trend-scope-retry" class="btn secondary small" type="button" hidden>Retry Prior matching</button>
+                    </div>
+                    <p id="tbo-trend-info" class="trend-info" role="status" aria-live="polite"></p>
+                    <details id="tbo-trend-reference-details" class="trend-reference" hidden><summary>Global Success reference</summary><div class="trend-reference-content"></div></details>
+                </div>
                 <div id="tbo-vis-controls" class="tweak-grid" style="margin-top: 1rem; margin-bottom: 1rem; border-bottom: 1px dashed var(--border-color); padding-bottom: 1rem; display: none;">
                     <!-- Injected dynamically for contour / surface -->
                 </div>
@@ -683,6 +693,14 @@
                                 <option value="surface">3D Surface Plot</option>
                             </select>
                         </div>
+                    </div>
+                    <div id="bo-trend-options" class="objective-trend-options hidden">
+                        <div class="trend-selectors">
+                            <div class="tweak-item"><label for="bo-trend-objective-select">Show</label><select id="bo-trend-objective-select"></select></div>
+                            <button id="bo-trend-reference-reset" class="btn secondary small" type="button" hidden>Reset score reference</button>
+                        </div>
+                        <p id="bo-trend-info" class="trend-info" role="status" aria-live="polite"></p>
+                        <details id="bo-trend-reference-details" class="trend-reference" hidden><summary>Global Success reference</summary><div class="trend-reference-content"></div></details>
                     </div>
                     <div id="bo-vis-controls" class="tweak-grid" style="margin-top: 1rem; margin-bottom: 1rem; border-bottom: 1px dashed var(--border-color); padding-bottom: 1rem; display: none;">
                         <!-- Injected dynamically for contour / surface -->

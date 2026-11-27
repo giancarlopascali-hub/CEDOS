@@ -1230,3 +1230,11 @@ tr:last-child td.highlight-objective-col {
 .transfer-diag-card {
     box-shadow: 0 4px 14px rgba(124, 58, 237, 0.08);
 }
+.objective-trend-options { margin-top: 1rem; }
+.trend-selectors { display: flex; flex-wrap: wrap; align-items: end; gap: 0.8rem; }
+.trend-selectors .tweak-item { flex: 1 1 220px; min-width: 180px; }
+.trend-selectors select { width: 100%; padding: 0.5rem; }
+.trend-info, .trend-reference { color: var(--text-secondary); font-size: 0.85rem; margin: 0.75rem 0; }
+.trend-reference summary { cursor: pointer; font-weight: 600; }
+.trend-reference-content { padding: 0.25rem 0.5rem; }
+.objective-trend-options [hidden] { display: none !important; }

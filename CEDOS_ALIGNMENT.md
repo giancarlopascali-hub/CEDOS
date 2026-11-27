@@ -15,6 +15,7 @@ The numerical engines for DoE, BO, SA and TransBO, plus the version 1 Setup CSV 
 | IMEX exchange | Add a CEDOS-only folder client with proposal acknowledgment, row IDs, result retry and deduplication. The original AutoEDOS companion is not changed. |
 | BO and TransBO UI | Offer EI/LCB consistently. The CEDOS transfer route translates LCB to the equivalent source UCB utility path when Priors are active; no-Prior standard BO keeps its LCB policy. Disclose fallback/exhaustion; reject unsupported TransBO feature constraints and duplicate-avoidance requests. Numerical core files remain unchanged. |
 | BO visualization | Clear completed progress graphics before rendering contour and 3D plots, and keep visualization selections out of setup invalidation. |
+| BO and TransBO trends | Show measured points and best-so-far steps following each goal; offer a weighted global trend against a fixed, inspectable reference. TransBO can display all history or current Prior matches using the optimizer eligibility functions before the GP training cap. Plot reference resets affect the display independently of Auto stopping rules. |
 | Local operation | Add a Python environment, launcher, source metadata and CEDOS guide. HF and standalone packaging follow local acceptance. |
 
 `TRANSEDOS_SOURCE_README.md` preserves the original base app's README for reference. It describes TransEDOS, while `README.md` describes this CEDOS build.

@@ -21,6 +21,7 @@ from flask import Blueprint, Response, request, jsonify, render_template
 from src.core.doe import generate_doe
 from src.core.bo import (
     SurfaceCalculationCancelled,
+    clean_dataframe,
     validate_exploration,
     run_bo_optimization,
     run_bo_estimation,
@@ -48,6 +49,7 @@ from src.core.constraints import (
 from src.core.setup_csv import parse_setup_csv, serialize_setup_csv
 from src.core.prior_utils import (
     SEQUENCE_PRIOR_TYPES,
+    compute_combined_prior_relevance,
     detect_prior_column_type,
     assert_rdkit,
 )
@@ -1189,6 +1191,62 @@ def transfer_selection_preview():
         )
         return jsonify(clean_json_data(preview))
     except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(exc)}), 500
+
+
+@api_bp.route('/transfer_trend_scope', methods=['POST'])
+def transfer_trend_scope():
+    """Return all valid Prior matches in original dataset order, without a GP cap."""
+    try:
+        req_data = request.get_json() or {}
+        if not isinstance(req_data, dict):
+            raise ValueError('A dataset request object is required.')
+        data = req_data.get('data')
+        columns = req_data.get('columns')
+        features = req_data.get('features', [])
+        objectives = req_data.get('objectives', [])
+        if not isinstance(data, list) or not isinstance(columns, list):
+            raise ValueError('A valid dataset and columns are required.')
+        if not columns or any(not isinstance(name, str) for name in columns) or len(set(columns)) != len(columns):
+            raise ValueError('Dataset column names must be unique strings.')
+        if not features or not objectives:
+            raise ValueError('At least one feature and objective are required.')
+        for entries in (features, objectives):
+            if not isinstance(entries, list) or any(
+                not isinstance(entry, dict) or entry.get('name') not in columns
+                for entry in entries
+            ):
+                raise ValueError('Feature and objective names must refer to dataset columns.')
+        if any(not isinstance(row, list) or len(row) != len(columns) for row in data):
+            raise ValueError('Every dataset row must match the supplied columns.')
+        # Keep the preview's configuration validation, but never use its fit limit.
+        _validated_tweaks(req_data.get('tweaks', {}), features, objectives)
+        priors = _validated_priors(req_data.get('priors', []))
+        if any(prior['name'] not in columns for prior in priors):
+            raise ValueError('Prior names must refer to dataset columns.')
+        prior_combine = _validated_prior_combine(req_data.get('prior_combine'))
+        dataframe = pd.DataFrame(data, columns=columns)
+        valid = clean_dataframe(dataframe, features, objectives)
+        relevance = compute_combined_prior_relevance(valid, priors, method=prior_combine)
+        # clean_dataframe retains RangeIndex labels even when rows are removed.
+        # Preserve those labels so repeated values map to distinct original rows.
+        row_indices = valid.index[relevance['eligible_mask']].tolist()
+        return jsonify(clean_json_data({
+            'scope': 'current_prior_matches',
+            'row_indices': row_indices,
+            'total_rows': len(dataframe),
+            'valid_rows': len(valid),
+            'eligible_rows': len(row_indices),
+            'matched_rows': len(row_indices),
+            'prior_count': len(priors),
+            'prior_combine_rule': prior_combine,
+            'prior_stats': relevance['prior_stats'],
+        }))
+    except (ValueError, TypeError) as exc:
         return jsonify({'error': str(exc)}), 400
     except Exception as exc:
         import traceback

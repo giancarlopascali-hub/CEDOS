@@ -1,159 +1,276 @@
-"""Check objective-aware best-so-far lines in BO and TransBO.
+"""Exercise trend views, fixed Global Success references and TransBO scope.
 
-Run against a local CEDOS server, for example:
+Run against a local CEDOS server:
     .venv/Scripts/python tests/browser/objective_trend_smoke.py http://127.0.0.1:5095
 
-Representative measured results exercise the actual objective controls and
-Plotly renderer without starting optimizer jobs or an Auto hardware campaign.
+Trend rendering and PNG export use real Plotly. The unrelated 3D Pareto
+renderer is isolated to avoid software WebGL cost during objective edits.
 """
 
 from pathlib import Path
 import sys
-
 from playwright.sync_api import sync_playwright
-
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5002").rstrip("/")
 ROOT = Path(__file__).resolve().parents[2]
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 OUTPUT = ROOT / ".local" / "objective-trend-smoke"
+GLOBAL = "__global_success__"
+RAW_X = [1, 2, 4, 5, 7, 8, 9]
+MATCH_X = [1, 2, 5, 7]
+BASE_ROWS = [[3, 8, -5], [1, 6, 4], [7, 9, -2], [6, 4, 2],
+             [5, 5, 0.5], [100, -100, 0], [200, -200, 0]]
 
 
-def traces(page, plot_id):
-    return page.evaluate("""id => document.getElementById(id).data.map(trace => ({
-        x: trace.x, y: trace.y, name: trace.name, meta: trace.meta,
-        line: trace.line, customdata: trace.customdata
-    }))""", plot_id)
+def plot_id(module):
+    return "trend-plot" if module == "bo" else "tbo-trend-plot"
 
 
-def wait_best(page, plot_id, objective, expected):
-    page.wait_for_function("""({id, objective, expected}) => {
-        const trace = document.getElementById(id).data?.find(t =>
-            t.meta?.objective === objective && t.meta?.kind === 'best-so-far');
-        return trace && JSON.stringify(trace.y) === JSON.stringify(expected);
-    }""", arg={"id": plot_id, "objective": objective, "expected": expected})
+def series(page, module, objective, kind="observed"):
+    return page.evaluate("""({id, objective, kind}) => {
+        const t = document.getElementById(id).data?.find(t =>
+            t.meta?.objective === objective && t.meta?.kind === kind);
+        return t ? {x:t.x, y:t.y, mode:t.mode, line:t.line, customdata:t.customdata} : null;
+    }""", {"id": plot_id(module), "objective": objective, "kind": kind})
 
 
-def check_optimizer(page, module):
-    print(f"Checking {module} initial mixed-goal chart", flush=True)
-    plot_id = "trend-plot" if module == "bo" else "tbo-trend-plot"
-    section = "bo-visualization-section" if module == "bo" else "tbo-visualization-section"
-    prefix = "bo-o" if module == "bo" else "tbo-obj"
-    include_class = "bo-o-include" if module == "bo" else "tbo-obj-inc"
+def wait_series(page, module, objective, x, y, kind="observed"):
+    page.wait_for_function("""({id, objective, kind, x, y}) => {
+        const t = document.getElementById(id).data?.find(t =>
+            t.meta?.objective === objective && t.meta?.kind === kind);
+        return t && JSON.stringify(t.x) === JSON.stringify(x) && t.y.length === y.length
+            && t.y.every((value, i) => Math.abs(value - y[i]) < 1e-7);
+    }""", arg={"id": plot_id(module), "objective": objective, "kind": kind, "x": x, "y": y})
 
-    # Apply representative mixed-goal results, including missing and failed rows.
-    page.evaluate("""module => {
-        window.currentColumns = ['x', 'Max', 'Min', 'Target'];
-        window.columnRoles = {x: 'feature', Max: 'objective', Min: 'objective', Target: 'objective'};
+
+def select_view(page, module, value):
+    page.locator(f"#{module}-trend-objective-select").select_option(value)
+
+
+def global_score(values):
+    # Independent fixture bounds: Max [1,200], Min [9,-200], Target worst -5/ideal 0.
+    maximum, minimum, target = values
+    return 100 * ((maximum - 1) / 199 + (9 - minimum) / 209 + (5 - abs(target)) / 5) / 3
+
+
+def set_fixture(page):
+    page.evaluate("""() => {
+        window.cedos.setTransBOEnabled(false);
+        window.currentColumns = ['x','Batch','Context','Max','Min','Target'];
+        window.columnRoles = {x:'feature', Batch:'feature', Context:'feature',
+            Max:'objective', Min:'objective', Target:'objective'};
         window.currentData = [
-            [1, 3, 8, -5], [2, 1, 6, 4], [3, null, 'failed', ''],
-            [4, 7, 9, -2], [5, 6, 4, 2], [6, 'NaN', 'Infinity', 'oops'],
-            [7, 5, 5, 0.5]
+            [1,10,'current',3,8,-5], [2,12,'current',1,6,4],
+            [3,11,'current',null,'failed',''], [4,15,'other',7,9,-2],
+            [5,9,'current',6,4,2], [6,8,'current','NaN','Infinity','oops'],
+            [7,11,'current',5,5,0.5], [8,10,'other',100,-100,0],
+            [9,30,'current',200,-200,0]
         ];
-        window.boFeatureConfigs = {x: {type: 'continuous', range: '[1, 8]', included: true}};
-        window.saFeatureConfigs = {x: {type: 'continuous', range: '[1, 8]', included: true}};
+        window.boFeatureConfigs = {
+            x:{type:'continuous',range:'[1,12]',included:true},
+            Batch:{type:'continuous',range:'[0,30]',included:true},
+            Context:{type:'categorical',range:'[current, other]',choices:['current','other'],included:true}
+        };
+        window.saFeatureConfigs = structuredClone(window.boFeatureConfigs);
+        window.priorConfigs = {};
         window.objectiveConfigs = {
-            Max: {name: 'Max', type: 'maximize', target: '', importance: 33.3333, included: true},
-            Min: {name: 'Min', type: 'minimize', target: '', importance: 33.3333, included: true},
-            Target: {name: 'Target', type: 'target', target: '0', importance: 33.3333, included: true}
+            Max:{name:'Max',type:'maximize',target:'',importance:100/3,included:true},
+            Min:{name:'Min',type:'minimize',target:'',importance:100/3,included:true},
+            Target:{name:'Target',type:'target',target:'0',importance:100/3,included:true}
         };
         window.cedos.notifyDatasetMutation('Dataset uploaded');
-        window.switchModule(module);
-    }""", module)
-    page.locator(f"#{section}").wait_for(state="visible")
-    wait_best(page, plot_id, "Target", [-5, 4, -2, -2, 0.5])
-    chart = traces(page, plot_id)
-    assert len(chart) == 6, chart
-    for objective, expected in {
-        "Max": [3, 3, 7, 7, 7], "Min": [8, 6, 6, 4, 4],
-        "Target": [-5, 4, -2, -2, 0.5]
-    }.items():
-        observed = next(trace for trace in chart
-                        if trace["meta"]["objective"] == objective
-                        and trace["meta"]["kind"] == "observed")
-        best = next(trace for trace in chart
-                    if trace["meta"]["objective"] == objective
-                    and trace["meta"]["kind"] == "best-so-far")
-        assert best["y"] == expected, best
-        assert best["x"] == observed["x"] == [1, 2, 4, 5, 7]
-        assert best["line"]["dash"] == "dash"
-        assert best["line"]["color"] == observed["line"]["color"]
+        window.switchModule('bo');
+    }""")
 
-    # Editing the real Objectives tab must update the visible plot immediately.
-    print(f"Checking {module} objective controls", flush=True)
+
+def check_raw_views(page, module):
+    print(f"Checking {module} measurement points and live objective controls", flush=True)
+    prefix = "bo-o" if module == "bo" else "tbo-obj"
+    include_class = "bo-o-include" if module == "bo" else "tbo-obj-inc"
+    if module == "tbo":
+        page.locator("#tbo-trend-scope-select").select_option("all")
+    select_view(page, module, "all")
+    for objective, expected in {
+        "Max":[3,3,7,7,7,100,200], "Min":[8,6,6,4,4,-100,-200],
+        "Target":[-5,4,-2,-2,0.5,0,0]
+    }.items():
+        wait_series(page,module,objective,RAW_X,expected,"best-so-far")
+        assert series(page,module,objective)["mode"] == "markers"
+        best = series(page,module,objective,"best-so-far")
+        assert best["line"]["dash"] == "dash" and best["line"]["shape"] == "hv"
+    select_view(page,module,"objective:Max")
     page.locator(f'.tab-btn[data-tab="{module}-objectives-tab"]').click()
     page.locator(f'.{prefix}-type[data-col="Max"]').select_option("minimize")
-    wait_best(page, plot_id, "Max", [3, 1, 1, 1, 1])
-    assert page.locator(f"#{section}").is_visible()
+    wait_series(page,module,"Max",RAW_X,[3,1,1,1,1,1,1],"best-so-far")
     page.locator(f'.{prefix}-type[data-col="Max"]').select_option("maximize")
-    wait_best(page, plot_id, "Max", [3, 3, 7, 7, 7])
-
-    target_input = page.locator(f'.{prefix}-target[data-col="Target"]')
-    target_input.fill("3")
-    target_input.press("Tab")
-    wait_best(page, plot_id, "Target", [-5, 4, 4, 4, 4])
-    page.locator(f'.{prefix}-target[data-col="Target"]').fill("0")
+    wait_series(page,module,"Max",RAW_X,[3,3,7,7,7,100,200],"best-so-far")
+    select_view(page,module,"objective:Target")
+    page.locator(f'.{prefix}-target[data-col="Target"]').fill("3")
     page.locator(f'.{prefix}-target[data-col="Target"]').press("Tab")
-    wait_best(page, plot_id, "Target", [-5, 4, -2, -2, 0.5])
-
-    # An unfinished target must not silently behave as target zero.
+    wait_series(page,module,"Target",RAW_X,[-5,4,4,4,4,4,4],"best-so-far")
     page.locator(f'.{prefix}-target[data-col="Target"]').fill("")
     page.locator(f'.{prefix}-target[data-col="Target"]').press("Tab")
     page.wait_for_function("""id => {
-        const data = document.getElementById(id).data;
-        return data?.some(t => t.meta?.objective === 'Target' && t.meta?.kind === 'observed')
-            && !data.some(t => t.meta?.objective === 'Target' && t.meta?.kind === 'best-so-far');
-    }""", arg=plot_id)
+        const d = document.getElementById(id).data;
+        return d?.some(t => t.meta?.kind === 'observed')
+            && !d.some(t => t.meta?.kind === 'best-so-far');
+    }""",arg=plot_id(module))
     page.locator(f'.{prefix}-target[data-col="Target"]').fill("0")
     page.locator(f'.{prefix}-target[data-col="Target"]').press("Tab")
-    wait_best(page, plot_id, "Target", [-5, 4, -2, -2, 0.5])
-
+    wait_series(page,module,"Target",RAW_X,[-5,4,-2,-2,0.5,0,0],"best-so-far")
+    select_view(page,module,"all")
     page.locator(f'.{include_class}[data-col="Min"]').uncheck()
-    page.wait_for_function("""id => document.getElementById(id).data?.length === 4""", arg=plot_id)
-    assert not any(trace["meta"]["objective"] == "Min" for trace in traces(page, plot_id))
+    select_view(page,module,"all")
+    page.wait_for_function("""id => !document.getElementById(id).data?.some(t =>
+        t.meta?.objective === 'Min')""",arg=plot_id(module))
     page.locator(f'.{include_class}[data-col="Min"]').check()
-    wait_best(page, plot_id, "Min", [8, 6, 6, 4, 4])
+    select_view(page,module,"all")
+    wait_series(page,module,"Min",RAW_X,[8,6,6,4,4,-100,-200],"best-so-far")
 
-    # A pending Auto row contributes no objective; measured values appear when
-    # returning from Auto to its active optimizer, using the updated dataset.
-    print(f"Checking {module} Auto result refresh and PNG", flush=True)
-    page.locator("#cedos-auto-toggle").check()
-    page.locator('.module-btn[data-module="auto"]').click()
+
+def screenshot_and_export(page, module, name):
+    page.locator(f"#{plot_id(module)}").screenshot(path=str(OUTPUT / f"{name}.png"))
+    png = page.evaluate("""id => Plotly.toImage(document.getElementById(id), {
+        format:'png',width:1200,height:500
+    })""",plot_id(module))
+    assert png.startswith("data:image/png;base64,") and len(png) > 10000
+
+
+def check_global_and_auto(page):
+    print("Checking fixed Global Success reference and Auto measurements", flush=True)
+    set_fixture(page)
+    assert page.locator("#bo-trend-objective-select").input_value() == "global"
+    expected = [global_score(row) for row in BASE_ROWS]
+    wait_series(page,"bo",GLOBAL,RAW_X,expected)
+    assert series(page,"bo",GLOBAL)["mode"] == "markers"
+    page.locator("#bo-trend-reference-reset").click()
+    wait_series(page,"bo",GLOBAL,RAW_X,expected)
+    reference_text = page.locator("#bo-trend-reference-details").text_content()
+    assert reference_text.strip()
     page.evaluate("""() => {
-        window.currentData.push([8, '', '', '']);
+        window.currentData.push([10,10,'current','','','']);
         window.cedos.notifyDatasetMutation('Auto staged a proposal');
     }""")
-    page.locator(f'.module-btn[data-module="{module}"]').click()
-    wait_best(page, plot_id, "Target", [-5, 4, -2, -2, 0.5])
-    page.locator('.module-btn[data-module="auto"]').click()
+    wait_series(page,"bo",GLOBAL,RAW_X,expected)
     page.evaluate("""() => {
-        window.currentData[7] = [8, 10, 2, 0];
+        window.currentData[9] = [10,10,'current',1000,-1000,0];
         window.cedos.notifyDatasetMutation('Auto merged measured results');
     }""")
-    page.locator(f'.module-btn[data-module="{module}"]').click()
-    wait_best(page, plot_id, "Max", [3, 3, 7, 7, 7, 10])
-    wait_best(page, plot_id, "Min", [8, 6, 6, 4, 4, 2])
-    wait_best(page, plot_id, "Target", [-5, 4, -2, -2, 0.5, 0])
+    extended = expected + [global_score([1000,-1000,0])]
+    wait_series(page,"bo",GLOBAL,RAW_X+[10],extended)
+    assert extended[-1] > 100
+    assert page.locator("#bo-trend-reference-details").text_content() == reference_text
+    page.evaluate("""() => {
+        window.currentData.push([11,10,'other',2000,'',0]);
+        window.cedos.notifyDatasetMutation('Auto merged measured results');
+    }""")
+    wait_series(page,"bo",GLOBAL,RAW_X+[10],extended)
+    page.evaluate("window.cedos.setCampaignState('awaiting_hardware')")
+    assert page.locator("#bo-trend-objective-select").is_enabled()
+    select_view(page,"bo","objective:Max")
+    wait_series(page,"bo","Max",RAW_X+[10,11],[3,1,7,6,5,100,200,1000,2000])
+    select_view(page,"bo","global")
+    wait_series(page,"bo",GLOBAL,RAW_X+[10],extended)
+    page.evaluate("window.cedos.setCampaignState('idle')")
+    screenshot_and_export(page,"bo","bo-global-stable")
+    page.locator("#bo-trend-reference-reset").click()
+    page.wait_for_function("""id => {
+        const t = document.getElementById(id).data?.find(t => t.meta?.kind === 'observed');
+        return t && Math.abs(t.y[t.y.length-1] - 100) < 1e-7;
+    }""",arg=plot_id("bo"))
+    assert page.locator("#bo-trend-reference-details").text_content() != reference_text
 
-    # A hardware result can also arrive while its optimizer trend is visible.
-    # The dataset event must repaint it without a module switch.
+
+def check_transbo_scope(page):
+    print("Checking TransBO Prior matching, shared scale and scope failures", flush=True)
+    set_fixture(page)
+    expected = [global_score(row) for row in BASE_ROWS]
+    wait_series(page,"bo",GLOBAL,RAW_X,expected)
+    baseline_text = page.locator("#bo-trend-reference-details").text_content()
     page.evaluate("""() => {
-        window.currentData.push([9, 11, 1, 0]);
-        window.cedos.notifyDatasetMutation('Auto merged measured results');
+        window.cedos.setTransBOEnabled(true);
+        window.columnRoles.Batch = 'prior'; window.columnRoles.Context = 'prior';
+        window.priorConfigs = {
+            Batch:{col_type:'numerical',target_value:10,tolerance:2,prior_weight:50},
+            Context:{col_type:'categorical',target_value:'current',prior_weight:50}
+        };
+        window.priorCombineRule = 'multiply';
+        window.cedos.notifyConfigMutation('Dataset column role changed');
+        window.switchModule('tbo');
     }""")
-    wait_best(page, plot_id, "Max", [3, 3, 7, 7, 7, 10, 11])
-    wait_best(page, plot_id, "Min", [8, 6, 6, 4, 4, 2, 1])
-    wait_best(page, plot_id, "Target", [-5, 4, -2, -2, 0.5, 0, 0])
-    assert page.locator(f"#{section}").is_visible()
-    page.locator(f"#{plot_id}").screenshot(path=str(OUTPUT / f"{module}-trend.png"))
-    exported = page.evaluate("""id => Plotly.toImage(document.getElementById(id), {
-        format: 'png', width: 1200, height: 500
-    })""", plot_id)
-    assert exported.startswith("data:image/png;base64,") and len(exported) > 10000
+    assert page.locator("#tbo-trend-scope-select").input_value() == "matches"
+    assert page.locator("#tbo-trend-objective-select").input_value() == "global"
+    subset = [expected[i] for i in (0,1,3,4)]
+    wait_series(page,"tbo",GLOBAL,MATCH_X,subset)
+    assert page.locator("#tbo-trend-reference-details").text_content() == baseline_text
+    select_view(page,"tbo","objective:Max")
+    wait_series(page,"tbo","Max",MATCH_X,[3,3,6,6],"best-so-far")
+    page.locator("#tbo-trend-scope-select").select_option("all")
+    wait_series(page,"tbo","Max",RAW_X,[3,3,7,7,7,100,200],"best-so-far")
+    select_view(page,"tbo","global")
+    wait_series(page,"tbo",GLOBAL,RAW_X,expected)
+    page.locator("#tbo-trend-scope-select").select_option("matches")
+    wait_series(page,"tbo",GLOBAL,MATCH_X,subset)
+    screenshot_and_export(page,"tbo","tbo-global-current-priors")
+    page.evaluate("""() => {
+        window.priorConfigs.Context.target_value = 'absent';
+        window.cedos.notifyConfigMutation('Manual setup changed');
+    }""")
+    page.wait_for_function("""() => {
+        const p = document.getElementById('tbo-trend-plot');
+        return (!p.data || !p.data.length) && /no .*?(rows|matches|measurements)/i.test(
+            p.textContent + document.getElementById('tbo-trend-info').textContent);
+    }""")
+    page.evaluate("""() => {
+        window.priorConfigs.Context.target_value = 'current';
+        window.cedos.notifyConfigMutation('Manual setup changed');
+    }""")
+    wait_series(page,"tbo",GLOBAL,MATCH_X,subset)
+    page.route("**/transfer_trend_scope",lambda route: route.fulfill(status=500,
+        content_type="application/json",body='{"error":"Scope test unavailable"}'))
+    page.evaluate("window.cedos.notifyConfigMutation('Manual setup changed')")
+    page.get_by_text("Scope test unavailable",exact=False).wait_for()
+    assert not series(page,"tbo",GLOBAL), "Scope failure must not fall back to all data"
+    page.unroute("**/transfer_trend_scope")
+    check_stale_scope_response(page,expected)
+    page.evaluate("window.cedos.setCampaignState('awaiting_hardware')")
+    assert page.locator("#tbo-trend-scope-select").is_enabled()
+    page.locator("#tbo-trend-scope-select").select_option("all")
+    wait_series(page,"tbo",GLOBAL,RAW_X,expected)
+    page.evaluate("window.cedos.setCampaignState('idle')")
+
+
+def check_stale_scope_response(page, expected):
+    page.locator("#tbo-trend-scope-select").select_option("all")
+    wait_series(page,"tbo",GLOBAL,RAW_X,expected)
+    page.evaluate("""() => {
+        const originalFetch = window.fetch; window.__scopeOriginalFetch = originalFetch;
+        let hold = true;
+        window.fetch = (input,init) => {
+            if (hold && String(input).includes('/transfer_trend_scope')) {
+                hold = false;
+                return new Promise(resolve => window.__releaseScope = () => resolve(new Response(
+                    JSON.stringify({row_indices:[0],total_rows:9,valid_rows:7,
+                        eligible_rows:1,matched_rows:1,prior_count:2}),
+                    {status:200,headers:{'Content-Type':'application/json'}})));
+            }
+            return originalFetch(input,init);
+        };
+    }""")
+    page.locator("#tbo-trend-scope-select").select_option("matches")
+    page.wait_for_function("typeof window.__releaseScope === 'function'")
+    page.locator("#tbo-trend-scope-select").select_option("all")
+    wait_series(page,"tbo",GLOBAL,RAW_X,expected)
+    page.evaluate("""async () => {
+        window.__releaseScope();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        window.fetch = window.__scopeOriginalFetch;
+    }""")
+    wait_series(page,"tbo",GLOBAL,RAW_X,expected)
 
 
 def main():
-    OUTPUT.mkdir(parents=True, exist_ok=True)
+    OUTPUT.mkdir(parents=True,exist_ok=True)
     fixture = ROOT / ".local" / "sa-report-smoke" / "plotly-2.24.1.min.js"
     if fixture.exists():
         plotly_js = fixture.read_text(encoding="utf-8")
@@ -161,32 +278,31 @@ def main():
         from plotly.offline.offline import get_plotlyjs
         plotly_js = get_plotlyjs()
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True, executable_path=CHROME)
+        browser = playwright.chromium.launch(headless=True,executable_path=CHROME)
         try:
-            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page = browser.new_page(viewport={"width":1440,"height":1050})
+            page.set_default_timeout(20000)
             errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("https://cdn.plot.ly/plotly-2.24.1.min.js", lambda route: route.fulfill(
-                status=200, content_type="text/javascript", body=plotly_js))
-            page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
-            response = page.goto(BASE, wait_until="domcontentloaded", timeout=45000)
-            assert response.status == 200
+            page.on("pageerror",lambda error: errors.append(str(error)))
+            page.route("https://cdn.plot.ly/plotly-2.24.1.min.js",lambda route: route.fulfill(
+                status=200,content_type="text/javascript",body=plotly_js))
+            page.route("https://fonts.googleapis.com/**",lambda route: route.abort())
+            assert page.goto(BASE,wait_until="domcontentloaded",timeout=45000).status == 200
             page.wait_for_function("Boolean(window.cedos) && Boolean(window.Plotly)")
-            # Objective edits also redraw the separate 3D Pareto chart. Isolate
-            # its software WebGL cost; trend rendering and PNG export stay real.
             page.evaluate("""() => {
                 const newPlot = Plotly.newPlot.bind(Plotly);
-                Plotly.newPlot = (target, ...args) => {
+                Plotly.newPlot = (target,...args) => {
                     const id = typeof target === 'string' ? target : target?.id;
-                    return id === 'pareto-plot' ? Promise.resolve() : newPlot(target, ...args);
+                    return id === 'pareto-plot' ? Promise.resolve() : newPlot(target,...args);
                 };
             }""")
-            print("Loaded app and Plotly", flush=True)
-            check_optimizer(page, "bo")
-            page.locator("#cedos-transbo-toggle").check()
-            check_optimizer(page, "tbo")
-            assert not errors, errors
-            print("BO/TransBO best-so-far goals, objective edits, Auto result refresh, and PNG export verified.")
+            set_fixture(page)
+            check_raw_views(page,"bo")
+            check_global_and_auto(page)
+            check_transbo_scope(page)
+            check_raw_views(page,"tbo")
+            assert not errors,errors
+            print("Objective points, stable Global Success, Prior scope and PNG exports verified.")
         finally:
             browser.close()
 

@@ -1,4 +1,5 @@
 import './state.js';
+import { initObjectiveTrendViews } from './modules/objective_trend_view.js';
 import cedos, { initCEDOS } from './cedos.js';
 import { safeAddListener, exportData, detectParetoIndices, detectColumnIsNumeric, rebalanceRemaining, rebalanceObjectiveConfigs, updateRangePlaceholder, formatCategoricalChoices, uniqueCategoricalChoices } from './utils.js';
 import { runDoE, renderDoEResults, rebalanceDoEDOM, attachDeleteEvents } from './modules/doe.js';
@@ -29,6 +30,7 @@ document.addEventListener('DOMContentLoaded', () => {
     `;
     document.head.appendChild(style);
 
+    initObjectiveTrendViews();
     initCEDOS(renderModule);
     document.addEventListener('cedos:dataset-changed', event => {
         resetTBOState();

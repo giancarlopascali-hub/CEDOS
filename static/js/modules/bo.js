@@ -12,7 +12,7 @@ import {
     parseCategoricalChoices
 } from '../utils.js';
 import { updateAllConstraintsDropdowns } from './constraints.js';
-import { buildObjectiveTrendTraces } from './objective_trend.js';
+import { renderObjectiveTrend } from './objective_trend_view.js';
 import {
     estimateBOWorkload,
     objectiveWeightsAreEqual,
@@ -856,6 +856,7 @@ export function renderBOVisualization({ recalculateSurface = true } = {}) {
     initBOVisualizationDropdown();
 
     const viewType = document.getElementById('bo-vis-type-select')?.value || 'trend';
+    document.getElementById('bo-trend-options')?.classList.toggle('hidden', viewType !== 'trend');
     const trendPlotEl = document.getElementById('trend-plot');
     const contourPlotEl = document.getElementById('bo-contour-plot');
     const surfacePlotEl = document.getElementById('bo-surface-plot');
@@ -895,48 +896,7 @@ export function renderBOVisualization({ recalculateSurface = true } = {}) {
 }
 
 function renderTrendPlotOnly() {
-    const trendEl = document.getElementById('trend-plot');
-    if (!trendEl) return;
-
-    if (!window.currentColumns || !window.currentData || window.currentData.length === 0) {
-        try { Plotly.purge(trendEl); } catch(e) {}
-        trendEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary);"><i>No data loaded to display trend.</i></div>';
-        return;
-    }
-
-    const objCols = window.currentColumns.filter(c =>
-        window.columnRoles[c] === 'objective' &&
-        (window.objectiveConfigs && window.objectiveConfigs[c] ? window.objectiveConfigs[c].included !== false : true)
-    );
-
-    if (objCols.length === 0) {
-        try { Plotly.purge(trendEl); } catch(e) {}
-        trendEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary);"><i>No included objectives to display trend.</i></div>';
-        return;
-    }
-
-    const traces = buildObjectiveTrendTraces(window.currentColumns, window.currentData,
-        window.columnRoles, window.objectiveConfigs);
-
-    if (traces.length === 0) {
-        try { Plotly.purge(trendEl); } catch(e) {}
-        trendEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary);"><i>Selected objective column(s) contain no numeric data to display trend.</i></div>';
-        return;
-    }
-
-    try { Plotly.purge(trendEl); } catch(e) {}
-    trendEl.innerHTML = '';
-
-    Plotly.newPlot('trend-plot', traces, {
-        title:    objCols.length === 1 ? `Trend: ${objCols[0]}` : 'Objectives Trend',
-        autosize: true,
-        height:   400,
-        margin:   { l: 60, r: 40, t: 80, b: 60 },
-        xaxis:    { title: 'Experiment (dataset row)' },
-        legend:   { orientation: 'h', y: -0.2, groupclick: 'toggleitem' }
-    }, { responsive: true });
-
-    setTimeout(() => { Plotly.Plots.resize('trend-plot'); }, 100);
+    void renderObjectiveTrend({ module: 'bo' });
 }
 
 export function renderTrendPlot() {
