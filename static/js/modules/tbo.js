@@ -19,6 +19,7 @@ import {
     uniqueCategoricalChoices
 } from '../utils.js';
 import { updateAllConstraintsDropdowns } from './constraints.js';
+import { buildObjectiveTrendTraces } from './objective_trend.js';
 
 /**
  * Safely parses a fetch Response as JSON.
@@ -2229,30 +2230,8 @@ function renderTBOTrendPlotOnly() {
         return;
     }
 
-    const traces = objCols.map(col => {
-        const colIdx = window.currentColumns.indexOf(col);
-        const xDist  = [];
-        const yDist  = [];
-
-        window.currentData.forEach((row, i) => {
-            const rawVal = row[colIdx];
-            const parsed = parseFloat(rawVal);
-            if (rawVal !== '' && rawVal !== null && rawVal !== undefined && !isNaN(parsed)) {
-                xDist.push(i + 1);
-                yDist.push(parsed);
-            }
-        });
-
-        const isLarge = xDist.length > 1000;
-        return {
-            x: xDist,
-            y: yDist,
-            name: col,
-            mode: isLarge ? 'lines' : 'lines+markers',
-            line: { width: isLarge ? 2 : 3 },
-            marker: isLarge ? {} : { size: 6 }
-        };
-    }).filter(t => t.x.length > 0);
+    const traces = buildObjectiveTrendTraces(window.currentColumns, window.currentData,
+        window.columnRoles, window.objectiveConfigs);
 
     if (traces.length === 0) {
         try { Plotly.purge(trendEl); } catch(e) {}
@@ -2268,7 +2247,8 @@ function renderTBOTrendPlotOnly() {
         autosize: true,
         height:   400,
         margin:   { l: 60, r: 40, t: 80, b: 60 },
-        legend:   { orientation: 'h', y: -0.2 }
+        xaxis:    { title: 'Experiment (dataset row)' },
+        legend:   { orientation: 'h', y: -0.2, groupclick: 'toggleitem' }
     }, { responsive: true });
 
     setTimeout(() => { try { Plotly.Plots.resize('tbo-trend-plot'); } catch(e) {} }, 100);

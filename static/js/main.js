@@ -30,7 +30,12 @@ document.addEventListener('DOMContentLoaded', () => {
     document.head.appendChild(style);
 
     initCEDOS(renderModule);
-    document.addEventListener('cedos:dataset-changed', () => { resetTBOState(); renderMainTable(); });
+    document.addEventListener('cedos:dataset-changed', event => {
+        resetTBOState();
+        renderMainTable();
+        // Auto updates the shared rows without using the manual edit handlers.
+        if (event.detail?.reason?.startsWith('Auto ')) refreshActiveObjectiveTrend();
+    });
     document.addEventListener('cedos:config-changed', event => {
         const reason = event.detail?.reason;
         if (['Active optimizer changed', 'Dataset column role changed',
@@ -42,6 +47,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (window.currentModule === 'bo' && window.currentData?.length
             && ['Manual setup changed', 'Manual setup rows changed', 'Setup CSV imported'].includes(reason)) {
             renderBOVisualization({ recalculateSurface: false });
+        }
+        if (window.currentModule === 'tbo'
+            && ['Manual setup changed', 'Manual setup rows changed', 'Setup CSV imported'].includes(reason)) {
+            refreshActiveObjectiveTrend();
         }
     });
     document.addEventListener('cedos:campaign-state', () => renderMainTable());
@@ -234,6 +243,16 @@ export function switchModule(module) {
     return cedos.switchModuleSafe(module);
 }
 window.switchModule = switchModule;
+
+function refreshActiveObjectiveTrend() {
+    if (!window.currentData?.length) return;
+    // Updating measured history needs no contour/surface model calculation.
+    if (window.currentModule === 'bo' && document.getElementById('bo-vis-type-select')?.value === 'trend') {
+        renderBOVisualization();
+    } else if (window.currentModule === 'tbo' && document.getElementById('tbo-vis-type-select')?.value === 'trend') {
+        renderTBOVisualization();
+    }
+}
 
 function renderModule(module) {
     console.log(`Switching to module: ${module}`);

@@ -115,6 +115,7 @@
         <section class="guide-section" id="bo">
             <h2>3. Bayesian Optimization (BO) <span class="badge">OPTIMIZATION</span></h2>
             <p>The "brain" of the app. It analyzes your current data and recommends the next best settings to reach your goals.</p>
+            <p>In <b>Objectives Trend</b>, each objective has a dashed <b>best-so-far</b> line in the same colour as its measurements. It tracks the highest observed value for <b>Maximize</b>, the lowest for <b>Minimize</b>, or the observed value closest to the configured <b>Target</b>. Target ties keep the earlier measurement. Lines follow the main dataset's row order and original units; blank or failed measurements are skipped. Each objective is tracked independently, so its best value may come from a different experiment. Click a legend entry to hide or show its line.</p>
             
             <h3>Step-by-Step Instructions</h3>
             <ol>
@@ -199,7 +200,8 @@
             <h3>Estimator and Visualisations</h3>
             <ul>
                 <li>Use the <b>Estimator</b> to enter a proposed combination of Feature and Prior values and obtain predicted objectives, uncertainty, and success scores.</li>
-                <li>Use the trend, contour, and 3D surface views to inspect the fitted surrogate. A contour or surface only illustrates the selected axes; other Features are held at their displayed fixed values.</li>
+                <li><b>Objectives Trend</b> shows measured history and the same best-so-far lines as BO, following each objective's Maximize, Minimize, or Target setting. It includes all measured main-dataset rows, without applying Prior filters or transfer weights. Auto measurements appear when added to that shared dataset.</li>
+                <li>Use the contour and 3D surface views to inspect the fitted surrogate. A contour or surface only illustrates the selected axes; other Features are held at their displayed fixed values.</li>
                 <li>If fewer than three rows qualify, broaden a numerical tolerance, lower a SMILES or sequence minimum similarity, or use the more flexible Average combination rule.</li>
             </ul>
         </section>
