@@ -18,7 +18,7 @@ test('best-so-far follows maximize and minimize in measured units and row order'
     assert.deepEqual(observed.y, values);
     assert.deepEqual(best.x, [1, 2, 3, 4, 5, 6]);
     assert.equal(best.line.shape, 'hv');
-    assert.equal(best.line.dash, 'dash');
+    assert.equal(best.line.dash, 'solid');
     assert.equal(observed.mode, 'markers');
     assert.equal(best.line.color, observed.marker.color);
 });
@@ -119,7 +119,7 @@ test('global reference and score respect mixed directions, targets and objective
     closeValues(best.y, [0, 100, 110, 110]);
     assert.equal(observed.mode, 'markers');
     assert.equal(best.line.shape, 'hv');
-    assert.equal(best.line.dash, 'dash');
+    assert.equal(best.line.dash, 'solid');
     assert.equal(observed.meta.objective, '__global_success__');
     assert.equal(best.meta.kind, 'best-so-far');
 });

@@ -97,7 +97,7 @@ def check_raw_views(page, module):
         wait_series(page,module,objective,RAW_X,expected,"best-so-far")
         assert series(page,module,objective)["mode"] == "markers"
         best = series(page,module,objective,"best-so-far")
-        assert best["line"]["dash"] == "dash" and best["line"]["shape"] == "hv"
+        assert best["line"]["dash"] == "solid" and best["line"]["shape"] == "hv"
     select_view(page,module,"objective:Max")
     page.locator(f'.tab-btn[data-tab="{module}-objectives-tab"]').click()
     page.locator(f'.{prefix}-type[data-col="Max"]').select_option("minimize")

@@ -203,7 +203,7 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
     }
     info.textContent = `${scopeDescription} ` + (isGlobal
         ? `${traces[0].x.length} complete experiments shown. Scores use a fixed reference; values above 100% show improvement beyond it. Missing objectives are omitted.`
-        : 'Measurements are unconnected points; dashed steps show best so far. Each objective is tracked independently.');
+        : 'Measurements are unconnected points; solid steps show best so far. Each objective is tracked independently.');
     const layout = {
         title: { text: isGlobal ? 'Global Success — fixed reference' : state.selection === 'all' ? 'Objectives Trend' : `Trend: ${state.selection.slice('objective:'.length)}` },
         autosize: true, height: 400, margin: { l: 65, r: 40, t: 65, b: 80 },

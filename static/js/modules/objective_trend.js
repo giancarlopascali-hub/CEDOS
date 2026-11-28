@@ -142,7 +142,7 @@ export function buildGlobalSuccessTrendTraces(columns, data, roles, configs, ref
     }, {
         x, y: best, name: 'Best Global Success so far', legendgroup: '__global_success__',
         meta: { objective: '__global_success__', kind: 'best-so-far', optimizationType: 'maximize' },
-        mode: 'lines', line: { color, width: 2, dash: 'dash', shape: 'hv' }, customdata: bestRows,
+        mode: 'lines', line: { color, width: 2, dash: 'solid', shape: 'hv' }, customdata: bestRows,
         hovertemplate: 'Row: %{x}<br>Best Global Success: %{y:.2f}%<br>Observed at row: %{customdata[0]}'
             + '<extra>%{fullData.name}</extra>'
     }];
@@ -202,7 +202,7 @@ export function buildObjectiveTrendTraces(columns, data, roles, configs = {}, { 
             traces.push({
                 x, y: best, name: `${column} — best so far (${goal})`, legendgroup: column,
                 meta: { objective: column, kind: 'best-so-far', optimizationType: type },
-                mode: 'lines', line: { color, width: 2, dash: 'dash', shape: 'hv' },
+                mode: 'lines', line: { color, width: 2, dash: 'solid', shape: 'hv' },
                 customdata: bestRows,
                 hovertemplate: 'Row: %{x}<br>Best value: %{y}<br>Observed at row: %{customdata[0]}'
                     + (type === 'target' ? `<br>Distance to target ${target}: %{customdata[1]}` : '')
