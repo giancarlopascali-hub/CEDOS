@@ -132,7 +132,7 @@
                     <span class="step-title">Step 3: Review Pareto Trade-offs</span>
                     Look at the <b>Pareto Front</b> chart. Orange markers show experiments that achieve the best balance of all your objectives simultaneously.
                     <div class="info-box" style="margin: 0.5rem 0 1rem;">
-                        <b>Note:</b> The Pareto plot displays <b>raw unweighted data</b>. Even if objectives have different importance, the chart shows the physical units of your measurements to keep the visualization clear and grounded in reality.
+                        Pareto axes show unweighted measurements for Maximize and Minimize goals, and distance from the chosen target for Target goals. <b>Export Pareto CSV</b> saves the visible series with their plotted coordinates and original measurements. With four or more included objectives, the CSV contains the rows and columns shown in the Pareto table.
                     </div>
                 </li>
                 <li>
@@ -202,6 +202,7 @@
             <p class="info-box">Enable <b>No Re-evaluation</b> to skip combinations of included Features already in the dataset at the exact current Prior Targets, including rows awaiting measurements. TransBO also removes repeats within the proposed batch. A smaller batch is possible. If every proposal is a repeat, CEDOS reports it. With no Prior Target, standard BO handles duplicates.</p>
 
             <h3>Estimator and Visualisations</h3>
+            <p>In BO and TransBO, the trend CSV preserves original experiment numbers and identifies the experiment that set each best-so-far value. Global Success exports include the fixed reference and objective importance. Contour and surface CSVs include the prediction grid, visible experiment overlays and applied slice settings. TransBO also offers a CSV beside the historical transfer-weight chart.</p>
             <ul>
                 <li>Use the <b>Estimator</b> to enter a proposed combination of Feature and Prior values and obtain predicted objectives, uncertainty, and success scores.</li>
                 <li><b>Objectives Trend</b> offers the same individual and Global Success views as BO. <b>Dataset scope</b> defaults to <b>Current Prior matches</b>: it includes all valid rows that satisfy the current Prior rules and Multiply/Average combination, before the GP training cap or relevance ranking. <b>All data</b> shows the full main-dataset history. Both measurement points and the best-so-far line use the chosen scope and keep original row numbers. The global scoring reference stays based on the full dataset, shared with BO, when scope or Prior Targets change. Objective importance determines the global score; Prior relevance weights determine eligibility under the chosen Prior combination and do not weight the plotted performance. Auto measurements appear as they are added to the shared dataset. A matching error or empty scope is shown explicitly.</li>
@@ -230,7 +231,7 @@
                 </li>
                 <li>
                     <span class="step-title">Step 4: Exporting Results</span>
-                    Click the <b>"Export Analysis Report"</b> button to download a <b>fully interactive HTML dashboard</b> of your current results. This standalone file embeds all your analysis data and dynamic plots, allowing you to zoom, pan, and explore categorical interactions offline without needing the app.
+                    Click <b>Export Analysis Report</b> to save an interactive HTML dashboard. Each plot has a CSV download in both the app and the saved report. The file follows the selected objective or feature pair. For parallel coordinates, drag along an axis to select a range and download the matching rows. SHAP exports retain the calculated points and flag those inside the displayed SHAP value range.
                 </li>
             </ol>
 

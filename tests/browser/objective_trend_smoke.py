@@ -7,6 +7,8 @@ Trend rendering and PNG export use real Plotly. The unrelated 3D Pareto
 renderer is isolated to avoid software WebGL cost during objective edits.
 """
 
+import csv
+import json
 from pathlib import Path
 import sys
 from playwright.sync_api import sync_playwright
@@ -45,6 +47,15 @@ def wait_series(page, module, objective, x, y, kind="observed"):
 
 def select_view(page, module, value):
     page.locator(f"#{module}-trend-objective-select").select_option(value)
+
+
+def download_trend(page, module):
+    with page.expect_download() as event:
+        page.locator(f"#{module}-trend-csv").click()
+    file = event.value
+    assert file.suggested_filename.endswith(".csv")
+    with file.path().open(encoding="utf-8", newline="") as source:
+        return list(csv.DictReader(source))
 
 
 def global_score(values):
@@ -108,6 +119,15 @@ def check_raw_views(page, module):
     page.locator(f'.{prefix}-target[data-col="Target"]').fill("3")
     page.locator(f'.{prefix}-target[data-col="Target"]').press("Tab")
     wait_series(page,module,"Target",RAW_X,[-5,4,4,4,4,4,4],"best-so-far")
+    exported = download_trend(page, module)
+    assert {row["Objective"] for row in exported} == {"Target"}
+    assert {row["Target"] for row in exported} == {"3"}
+    best_rows = [row for row in exported if row["Series"] == "best-so-far"]
+    assert [float(row["Value"]) for row in best_rows] == [-5,4,4,4,4,4,4]
+    assert [int(row["Value observed at row"]) for row in best_rows] == [1,2,2,2,2,2,2]
+    # Hide the measurements using the same Plotly state that a legend click changes.
+    page.evaluate("id => Plotly.restyle(id, {visible:'legendonly'}, [0])", plot_id(module))
+    assert {row["Series"] for row in download_trend(page,module)} == {"best-so-far"}
     page.locator(f'.{prefix}-target[data-col="Target"]').fill("")
     page.locator(f'.{prefix}-target[data-col="Target"]').press("Tab")
     page.wait_for_function("""id => {
@@ -159,6 +179,13 @@ def check_global_and_auto(page):
     extended = expected + [global_score([1000,-1000,0])]
     wait_series(page,"bo",GLOBAL,RAW_X+[10],extended)
     assert extended[-1] > 100
+    exported = download_trend(page, "bo")
+    observed = [row for row in exported if row["Series"] == "observed"]
+    assert abs(float(observed[-1]["Value"]) - extended[-1]) < 1e-7
+    settings = [row for row in exported if row["Record type"] == "Setting"]
+    assert next(row["Setting value"] for row in settings if row["Setting"] == "Reference experiments") == str(len(BASE_ROWS))
+    bounds = [row for row in settings if row["Setting"].startswith("Reference at 100%")]
+    assert [float(row["Setting value"]) for row in bounds] == [200, -200, 0]
     assert page.locator("#bo-trend-reference-details").text_content() == reference_text
     page.evaluate("""() => {
         window.currentData.push([11,10,'other',2000,'',0]);
@@ -203,12 +230,20 @@ def check_transbo_scope(page):
     subset = [expected[i] for i in (0,1,3,4)]
     wait_series(page,"tbo",GLOBAL,MATCH_X,subset)
     assert page.locator("#tbo-trend-reference-details").text_content() == baseline_text
+    matched = download_trend(page, "tbo")
+    assert {row["Dataset scope"] for row in matched} == {"Current Prior matches"}
+    assert {int(row["Experiment (dataset row)"]) for row in matched if row["Record type"] == "Point"} == set(MATCH_X)
+    priors = [json.loads(row["Setting value"]) for row in matched if row["Setting"].startswith("Prior: ")]
+    assert {p["name"] for p in priors} == {"Batch","Context"}
     select_view(page,"tbo","objective:Max")
     wait_series(page,"tbo","Max",MATCH_X,[3,3,6,6],"best-so-far")
     page.locator("#tbo-trend-scope-select").select_option("all")
     wait_series(page,"tbo","Max",RAW_X,[3,3,7,7,7,100,200],"best-so-far")
     select_view(page,"tbo","global")
     wait_series(page,"tbo",GLOBAL,RAW_X,expected)
+    all_data = download_trend(page, "tbo")
+    assert {row["Dataset scope"] for row in all_data} == {"All data"}
+    assert {int(row["Experiment (dataset row)"]) for row in all_data if row["Record type"] == "Point"} == set(RAW_X)
     page.locator("#tbo-trend-scope-select").select_option("matches")
     wait_series(page,"tbo",GLOBAL,MATCH_X,subset)
     screenshot_and_export(page,"tbo","tbo-global-current-priors")
@@ -231,6 +266,7 @@ def check_transbo_scope(page):
     page.evaluate("window.cedos.notifyConfigMutation('Manual setup changed')")
     page.get_by_text("Scope test unavailable",exact=False).wait_for()
     assert not series(page,"tbo",GLOBAL), "Scope failure must not fall back to all data"
+    assert page.locator("#tbo-trend-csv").is_disabled()
     page.unroute("**/transfer_trend_scope")
     check_stale_scope_response(page,expected)
     page.evaluate("window.cedos.setCampaignState('awaiting_hardware')")
@@ -259,6 +295,7 @@ def check_stale_scope_response(page, expected):
     }""")
     page.locator("#tbo-trend-scope-select").select_option("matches")
     page.wait_for_function("typeof window.__releaseScope === 'function'")
+    assert page.locator("#tbo-trend-csv").is_disabled()
     page.locator("#tbo-trend-scope-select").select_option("all")
     wait_series(page,"tbo",GLOBAL,RAW_X,expected)
     page.evaluate("""async () => {
@@ -302,7 +339,7 @@ def main():
             check_transbo_scope(page)
             check_raw_views(page,"tbo")
             assert not errors,errors
-            print("Objective points, stable Global Success, Prior scope and PNG exports verified.")
+            print("Objective trends, fixed Global Success, Prior scopes, PNG and CSV downloads verified.")
         finally:
             browser.close()
 

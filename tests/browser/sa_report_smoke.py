@@ -8,6 +8,7 @@ does not depend on a model run or the Plotly CDN.
 """
 
 from pathlib import Path
+import csv
 import sys
 
 from plotly.offline.offline import get_plotlyjs
@@ -25,6 +26,13 @@ def no_overlap(page, chart_selector):
     note = page.locator(f"{chart_selector} .annotation-text").bounding_box()
     assert title and note, "SHAP title or clipped-point note is missing"
     assert note["y"] >= title["y"] + title["height"] + 4, (title, note)
+
+
+def download_rows(page, selector):
+    with page.expect_download() as download:
+        page.locator(selector).click()
+    with download.value.path().open(encoding="utf-8-sig", newline="") as handle:
+        return list(csv.reader(handle))
 
 
 def main():
@@ -53,7 +61,7 @@ def main():
                     Yield: 'objective', Selectivity: 'objective'
                 };
                 window.currentData = [
-                    [1, 2, 10, 20], [2, 3, 20, 30], [3, 4, 30, 40]
+                    [1, 'A, one', 10, 20], [2, 'B', 20, 30], [3, 'A, one', 30, 40]
                 ];
                 window.saSelectedFeatures = ['Feature A', 'Feature B'];
                 window.saSelectedObjectives = ['Yield', 'Selectivity'];
@@ -82,8 +90,39 @@ def main():
                 };
                 window.lastSAResult = result;
                 const sa = await import('/static/js/modules/sa.js');
+                window.saSelectedFeatures = [];
+                sa.renderSAResults({...result, extended_obj_names: [], results: {}});
+                window.saSelectedFeatures = ['Feature A', 'Feature B'];
+                for (const id of ['sa-corr-csv-btn','sa-cat-csv-btn']) {
+                    if (!document.getElementById(id).disabled) throw Error('CSV enabled without matrix');
+                }
+                result.num_features = ['Feature A'];
+                result.numerical_correlation = {'Feature A': {Yield: 0.75, Selectivity: -0.25}};
+                const cat = score => ({x: ['A, one'], y:['B'], z:[[score]]});
+                result.cat_interactions = {
+                    'X vs Y': {Yield:cat(0.7), Selectivity:cat(0.5)},
+                    'Y vs Z': {Yield:cat(0.6), Selectivity:cat(0.9)}
+                };
                 sa.renderSAResults(result);
             }""")
+            correlation = [['Feature / Objective', 'Yield', 'Selectivity'], ['Feature A', '0.7500', '-0.2500']]
+            assert download_rows(page, '#sa-corr-csv-btn') == correlation
+            page.locator('#sa-cat-pair-select').select_option('Y vs Z')
+            page.locator('#sa-cat-obj-select').select_option('Selectivity')
+            cat_rows = [['Y \\ Z', 'A, one'], ['B', '0.9000']]
+            assert download_rows(page, '#sa-cat-csv-btn') == cat_rows
+            page.locator('#sa-parcoords-obj-select').select_option('Selectivity')
+            page.evaluate("""() => Plotly.restyle('sa-parcoords-container', {
+                'dimensions[0].constraintrange': [[[0.9,1.1],[2.9,3.1]]]
+            }, [0])""")
+            pc_rows = [['Feature A', 'Feature B', 'Selectivity'], ['1', 'A, one', '20'], ['3', 'A, one', '40']]
+            assert download_rows(page, '#sa-parcoords-csv-btn') == pc_rows
+            importance = [['Feature', 'Importance (%)'], ['Feature B', '40.0000'], ['Feature A', '60.0000']]
+            assert download_rows(page, 'button:text-is("⬇ Importance CSV")') == importance
+            shap_rows = download_rows(page, 'button:text-is("⬇ SHAP CSV")')
+            assert len(shap_rows) == 7
+            assert shap_rows[1] == ['Feature A', '1', '-1.000000', 'false']
+            assert shap_rows[2][-1] == 'true'
             page.locator("#sa-shap-active .annotation-text").wait_for()
             page.locator("#sa-shap-active").screenshot(path=str(OUTPUT / "main-shap.png"))
             no_overlap(page, "#sa-shap-active")
@@ -110,6 +149,21 @@ def main():
             report_errors = []
             report.on("pageerror", lambda error: report_errors.append(str(error)))
             report.set_content(report_html, wait_until="domcontentloaded")
+            assert download_rows(report, '#report-corr-csv') == correlation
+            assert download_rows(report, '#report-cat-csv') == cat_rows
+            assert download_rows(report, '#report-pc-csv') == pc_rows
+            assert download_rows(report, '#report-importance-csv') == importance
+            assert download_rows(report, '#report-shap-csv') == shap_rows
+            report.locator('#report-cat-pair').select_option('X vs Y')
+            assert download_rows(report, '#report-cat-csv')[-1] == ['B', '0.5000']
+            report.locator('#report-cat-obj').select_option('Yield')
+            assert download_rows(report, '#report-cat-csv')[-1] == ['B', '0.7000']
+            report.locator('#report-parcoords-obj').select_option('Yield')
+            report.evaluate("""() => Plotly.restyle('sa-report-parcoords', {
+                'dimensions[1].constraintrange': [[0.9, 1.1]]
+            }, [0])""")
+            assert download_rows(report, '#report-pc-csv') == [
+                ['Feature A', 'Feature B', 'Yield'], ['2', 'B', '20']]
             report.locator("#report-impact-shap .annotation-text").wait_for()
             assert report.locator("#report-impact-obj option").all_text_contents() == [
                 "Yield", "Selectivity", "Tag </script> target"
@@ -121,10 +175,16 @@ def main():
             assert report.locator("#report-impact-heading").inner_text() == "Feature Impact: Selectivity"
             assert report.evaluate("document.getElementById('report-impact-bar').data[0].x") == [20, 80]
             assert "No SHAP data available" in report.locator("#report-impact-shap").inner_text()
+            assert report.locator('#report-shap-csv').is_disabled()
+            assert download_rows(report, '#report-importance-csv')[1][-1] == '20.0000'
             report.locator("#report-impact-obj").select_option("Yield")
             report.locator("#report-impact-shap .annotation-text").wait_for()
             no_overlap(report, "#report-impact-shap")
             assert report.evaluate("document.getElementById('report-impact-bar').data[0].x") == [40, 60]
+            report.evaluate("""() => Plotly.relayout('report-impact-shap', {'xaxis.range': [-0.1, 0.1]})""")
+            zoomed = download_rows(report, '#report-shap-csv')
+            assert zoomed[2] == ['Feature A', '2', '0.200000', 'false']
+            assert len(zoomed) == len(shap_rows)
             assert not errors, errors
             assert not report_errors, report_errors
 
@@ -133,7 +193,30 @@ def main():
             offline.route("https://cdn.plot.ly/plotly-2.24.1.min.js", lambda route: route.abort())
             offline.set_content(report_html, wait_until="domcontentloaded")
             assert offline.locator("#plotly-unavailable").is_visible()
-            print(f"SA main/report SHAP spacing and report objective selection verified; screenshots in {OUTPUT}")
+            assert download_rows(offline, '#report-pc-csv') == pc_rows
+            assert download_rows(offline, '#report-shap-csv') == shap_rows
+
+            # Saving a new, ineligible result must drop the previous heatmaps.
+            report.close()
+            page.evaluate("""async () => {
+                const sa = await import('/static/js/modules/sa.js');
+                sa.renderSAResults({...window.lastSAResult, num_features: [],
+                    numerical_correlation: {}, cat_interactions: {}});
+            }""")
+            for button in ['#sa-corr-csv-btn', '#sa-cat-csv-btn']:
+                assert page.locator(button).is_disabled()
+            for chart in ['sa-num-corr', 'sa-cat-interactions-container']:
+                assert not page.evaluate("id => document.getElementById(id).data?.length", chart)
+            with page.expect_download() as updated:
+                page.evaluate("""async () => (await import('/static/js/modules/sa.js')).exportSAReport()""")
+            offline.set_content(updated.value.path().read_text(encoding='utf-8'), wait_until='domcontentloaded')
+            assert offline.locator('#num-corr-section').is_hidden()
+            assert offline.locator('#cat-section').is_hidden()
+            assert offline.locator('#report-corr-csv').is_disabled()
+            assert offline.locator('#report-cat-csv').is_disabled()
+            assert offline.locator('#report-importance-csv').is_enabled()
+            assert not errors, errors
+            print(f"SA plot and offline report downloads, filtered rows, selection changes and SHAP layout passed. Screenshots in {OUTPUT}")
         finally:
             browser.close()
 

@@ -1,32 +1,76 @@
 import {
     safeJson,
+    exportCsvRows,
     wireSelectAll,
     rebalanceObjectiveConfigs,
     submitAndPollJob,
     cancelBackgroundJob
 } from '../utils.js';
 
-/**
- * Generic CSV downloader.
- * @param {string[][]} rows  - Array of arrays (first row = headers)
- * @param {string}     fname - Filename (without extension)
- */
-function _downloadCSV(rows, fname) {
-    const escape = v => {
-        const s = (v === null || v === undefined) ? '' : String(v);
-        return s.includes(',') || s.includes('"') || s.includes('\n')
-            ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const csv  = rows.map(r => r.map(escape).join(',')).join('\r\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
-    a.href = url;
-    a.download = fname.replace(/[^a-zA-Z0-9_\-]/g, '_') + '.csv';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+function _downloadCSV(rows, name) {
+    exportCsvRows(rows, name.replace(/[^a-zA-Z0-9_\-]/g, '_') + '.csv');
 }
 
+function plotOptions(keys, label = key => key) {
+    return keys.map(key => new Option(label(key), key).outerHTML).join('');
+}
+
+// These functions also run in the downloaded HTML, using its embedded plot data.
+function bindSACsv(button, action) {
+    if (!button) return;
+    button.disabled = !action;
+    button.onclick = action;
+}
+
+function downloadCorrelationCsv(trace) {
+    const rows = [['Feature / Objective', ...trace.y]];
+    trace.x.forEach((feature, i) => {
+        rows.push([feature, ...trace.z.map(row => row[i]?.toFixed(4))]);
+    });
+    _downloadCSV(rows, 'SA_Numerical_Correlation');
+}
+
+function downloadInteractionCsv(data, pair, objective) {
+    const rows = [[pair.split(' vs ').join(' \\ '), ...data.x]];
+    data.y.forEach((level, i) => rows.push([level, ...data.z[i].map(v => v?.toFixed(4))]));
+    _downloadCSV(rows, `SA_CatInteraction_${pair}_${objective}`);
+}
+
+function downloadParcoordsCsv(trace, objective) {
+    const axes = trace.dimensions.filter(d => d.visible !== false);
+    if (!axes.length) return;
+    const rows = [axes.map(axis => axis.label)];
+    const brushes = axes.filter(d => d.constraintrange?.length).map(axis => ({
+        values: axis.values,
+        ranges: Array.isArray(axis.constraintrange[0]) ? axis.constraintrange : [axis.constraintrange]
+    }));
+    for (let i = 0; i < axes[0].values.length; i++) {
+        if (!brushes.every(({ values, ranges }) => Number.isFinite(values[i]) &&
+            ranges.some(([a, b]) => values[i] >= Math.min(a, b) && values[i] <= Math.max(a, b)))) continue;
+        rows.push(axes.map(axis => axis.ticktext
+            ? axis.ticktext[axis.tickvals.indexOf(axis.values[i])] ?? ''
+            : axis.values[i]));
+    }
+    _downloadCSV(rows, `SA_ParCoords_${objective}`);
+}
+
+function downloadImportanceCsv(plot, objective) {
+    const rows = [['Feature', 'Importance (%)'], ...plot.sortedEntries.map(([f, v]) => [f, v?.toFixed(4)])];
+    _downloadCSV(rows, `SA_Importance_${objective}`);
+}
+
+function downloadShapCsv(plot, objective, chart) {
+    const range = chart?._fullLayout?.xaxis?.range ?? plot.shapLayout?.xaxis?.range;
+    const rows = [['Feature', 'Feature_Value', 'SHAP_Value', 'In_Display_Range']];
+    const sd = plot.rawShapData;
+    sd.features.forEach((feat, i) => {
+        sd.shap_values[i].forEach((v, j) => {
+            const visible = Number.isFinite(v) && (!range || (v >= Math.min(...range) && v <= Math.max(...range)));
+            rows.push([feat, sd.feature_values[i][j], v?.toFixed(6), visible]);
+        });
+    });
+    _downloadCSV(rows, `SA_SHAP_${objective}`);
+}
 
 export function renderSASetup() {
     const list    = document.getElementById('sa-features-list');
@@ -231,7 +275,6 @@ export async function runSA() {
             }
         }
 
-        window.lastSAResult = result;
         renderSAResults(result);
     } catch(err) {
         if (err.name === 'AbortError' || saCancellationRequested) {
@@ -256,13 +299,14 @@ export async function runSA() {
 
 function purgeAllPlots(container) {
     if (!container) return;
-    const plots = container.querySelectorAll('.js-plotly-plot, .plot-container, [id^="sa-parcoords-"], [id^="sa-bar-"], [id^="sa-shap-"]');
+    const plots = container.data ? [container] : container.querySelectorAll('.js-plotly-plot');
     plots.forEach(el => {
         try { Plotly.purge(el); } catch (e) {}
     });
 }
 
 export function renderSAResults(result) {
+    window.lastSAResult = result;
     document.getElementById('sa-results-container').classList.remove('hidden');
 
     document.getElementById('sa-approximation-notice')?.remove();
@@ -299,21 +343,12 @@ export function renderSAResults(result) {
                 height: 400
             });
 
-        // Wire correlation CSV download
-        const corrBtn = document.getElementById('sa-corr-csv-btn');
-        if (corrBtn) {
-            corrBtn.onclick = () => {
-                const header = ['Feature / Objective', ...objNames];
-                const rows   = [header, ...numFeats.map(f =>
-                    [f, ...objNames.map(obj => ((numCorr[f] || {})[obj] ?? 0).toFixed(4))]
-                )];
-                _downloadCSV(rows, 'SA_Numerical_Correlation');
-            };
-        }
+        bindSACsv(document.getElementById('sa-corr-csv-btn'),
+            () => downloadCorrelationCsv({x: numFeats, y: objNames, z: zNum}));
     } else {
         document.getElementById('sa-num-corr').innerHTML = '<p class="text-secondary"><i>No numerical features available for correlation.</i></p>';
         const corrBtn = document.getElementById('sa-corr-csv-btn');
-        if (corrBtn) corrBtn.disabled = true;
+        bindSACsv(corrBtn, null);
     }
 
     const catContainer = document.getElementById('sa-cat-interactions-container');
@@ -328,13 +363,13 @@ export function renderSAResults(result) {
         catControls.innerHTML = `<div class="tweak-item">
             <label>Select Pair:</label>
             <select id="sa-cat-pair-select" style="width: 100%;">
-                ${pairs.map(p => `<option value="${p}">${p}</option>`).join('')}
+                ${plotOptions(pairs)}
             </select>
         </div>
         <div class="tweak-item">
             <label>Select Objective:</label>
             <select id="sa-cat-obj-select" style="width: 100%;">
-                ${objNames.map(o => `<option value="${o}">${o}</option>`).join('')}
+                ${plotOptions(objNames)}
             </select>
         </div>`;
 
@@ -343,6 +378,8 @@ export function renderSAResults(result) {
             const obj  = document.getElementById('sa-cat-obj-select').value;
             const data = (interactions[pair] || {})[obj];
             if (!data) {
+                Plotly.purge(catContainer);
+                bindSACsv(document.getElementById('sa-cat-csv-btn'), null);
                 catContainer.innerHTML = '<p class="text-secondary"><i>No data found for this combination.</i></p>';
                 return;
             }
@@ -360,18 +397,7 @@ export function renderSAResults(result) {
                 height: 500
             });
 
-            // Keep the CSV button in sync with the current view
-            const catCsvBtn = document.getElementById('sa-cat-csv-btn');
-            if (catCsvBtn) {
-                catCsvBtn.onclick = () => {
-                    const [rowFeat, colFeat] = pair.split(' vs ');
-                    const header = [rowFeat + ' \\ ' + colFeat, ...data.x];
-                    const rows   = [header, ...data.y.map((yVal, ri) =>
-                        [yVal, ...data.z[ri].map(v => v.toFixed(4))]
-                    )];
-                    _downloadCSV(rows, `SA_CatInteraction_${pair.replace(/ /g,'_')}_${obj}`);
-                };
-            }
+            bindSACsv(document.getElementById('sa-cat-csv-btn'), () => downloadInteractionCsv(data, pair, obj));
         };
 
         document.getElementById('sa-cat-pair-select').addEventListener('change', updateInteractionPlot);
@@ -380,7 +406,7 @@ export function renderSAResults(result) {
     } else {
         catContainer.innerHTML = '<p class="text-secondary"><i>No categorical interactions possible (requires 2+ categorical features).</i></p>';
         const catCsvBtn = document.getElementById('sa-cat-csv-btn');
-        if (catCsvBtn) catCsvBtn.disabled = true;
+        bindSACsv(catCsvBtn, null);
     }
 
     const parcoordsContainer = document.getElementById('sa-parcoords-container');
@@ -400,7 +426,7 @@ export function renderSAResults(result) {
             parcoordsControls.innerHTML = `<div class="tweak-item" style="max-width: 400px;">
                 <label>Select Objective to Color By:</label>
                 <select id="sa-parcoords-obj-select" style="width: 100%;">
-                    ${objCols.map(o => `<option value="${o}">${o}</option>`).join('')}
+                    ${plotOptions(objCols)}
                 </select>
             </div>`;
         }
@@ -472,29 +498,21 @@ export function renderSAResults(result) {
             };
         });
 
-        const renderActiveParcoords = () => {
+        const renderActiveParcoords = async () => {
             const selectEl = document.getElementById('sa-parcoords-obj-select');
             const objCol   = selectEl ? selectEl.value : objCols[0];
             const pObj     = window.saParcoordsPlotData[objCol];
             if (!pObj) return;
 
-            // Wire CSV button
             const pcCsvBtn = document.getElementById('sa-parcoords-csv-btn');
-            if (pcCsvBtn) {
-                pcCsvBtn.disabled = false;
-                pcCsvBtn.onclick = () => {
-                    const header = pObj.plotCols;
-                    const rows   = [header, ...window.currentData.map(r =>
-                        pObj.plotCols.map(col => r[window.currentColumns.indexOf(col)])
-                    )];
-                    _downloadCSV(rows, `SA_ParCoords_${objCol}`);
-                };
-            }
-
+            const isCurrent = () => window.saParcoordsPlotData[objCol] === pObj && selectEl.value === objCol;
+            bindSACsv(pcCsvBtn, null);
             try {
                 purgeAllPlots(parcoordsContainer);
-                Plotly.newPlot(parcoordsContainer, pObj.data, pObj.layout, { responsive: true });
+                await Plotly.newPlot(parcoordsContainer, pObj.data, pObj.layout, { responsive: true });
+                if (isCurrent()) bindSACsv(pcCsvBtn, () => downloadParcoordsCsv(parcoordsContainer.data[0], objCol));
             } catch (plotErr) {
+                if (!isCurrent()) return;
                 console.warn(`Parcoords plot failed for objective "${objCol}":`, plotErr);
                 parcoordsContainer.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#94a3b8;font-style:italic;">Could not render parallel coordinates for <b style="margin-left:4px;">${objCol}</b> — insufficient or non-numeric data.</div>`;
             }
@@ -506,7 +524,7 @@ export function renderSAResults(result) {
     } else {
         parcoordsContainer.innerHTML = '<p class="text-secondary"><i>Parallel coordinates require at least one feature and one objective with experiments loaded.</i></p>';
         const pcCsvBtn = document.getElementById('sa-parcoords-csv-btn');
-        if (pcCsvBtn) pcCsvBtn.disabled = true;
+        bindSACsv(pcCsvBtn, null);
     }
 
     const impactContainer = document.getElementById('sa-impact-container');
@@ -542,7 +560,7 @@ export function renderSAResults(result) {
             impactControls.innerHTML = `<div class="tweak-item" style="max-width: 400px;">
                 <label>Select Objective to Inspect:</label>
                 <select id="sa-impact-obj-select" style="width: 100%;">
-                    ${objNames.map(o => `<option value="${o}">${o === 'global_success' ? '✨ Global Success Index' : o}</option>`).join('')}
+                    ${plotOptions(objNames, obj => obj === 'global_success' ? '✨ Global Success Index' : obj)}
                 </select>
             </div>`;
         }
@@ -658,7 +676,11 @@ export function renderSAResults(result) {
             const selectEl = document.getElementById('sa-impact-obj-select');
             const obj      = selectEl ? selectEl.value : objNames[0];
             const pObj     = window.saImpactPlotData[obj];
-            if (!pObj) return;
+            if (!pObj) {
+                purgeAllPlots(impactContainer);
+                impactContainer.textContent = 'No feature importance data for this objective.';
+                return;
+            }
 
             purgeAllPlots(impactContainer);
             impactContainer.innerHTML = '';
@@ -683,32 +705,16 @@ export function renderSAResults(result) {
             const barCsvBtn = document.createElement('button');
             barCsvBtn.className = 'btn small';
             barCsvBtn.textContent = '⬇ Importance CSV';
-            barCsvBtn.onclick = () => {
-                const rows = [['Feature', 'Importance (%)'], ...pObj.sortedEntries.map(([f, v]) => [f, v.toFixed(4)])];
-                _downloadCSV(rows, `SA_Importance_${obj}`);
-            };
+            bindSACsv(barCsvBtn, () => downloadImportanceCsv(pObj, obj));
             btnGroup.appendChild(barCsvBtn);
 
             // SHAP CSV Button
             const shapCsvBtn = document.createElement('button');
             shapCsvBtn.className = 'btn small';
             shapCsvBtn.textContent = '⬇ SHAP CSV';
-            if (pObj.hasShap) {
-                shapCsvBtn.onclick = () => {
-                    if (!pObj.rawShapData || !pObj.rawShapData.features) return;
-                    const sd = pObj.rawShapData;
-                    const csvRows = [['Feature', 'Feature_Value', 'SHAP_Value']];
-                    sd.features.forEach((feat, i) => {
-                        sd.shap_values[i].forEach((sv, j) => {
-                            csvRows.push([feat, sd.feature_values[i][j], sv.toFixed(6)]);
-                        });
-                    });
-                    _downloadCSV(csvRows, `SA_SHAP_${obj}`);
-                };
-            } else {
-                shapCsvBtn.disabled = true;
-                shapCsvBtn.style.opacity = '0.5';
-            }
+            bindSACsv(shapCsvBtn, pObj.hasShap
+                ? () => downloadShapCsv(pObj, obj, document.getElementById('sa-shap-active'))
+                : null);
             btnGroup.appendChild(shapCsvBtn);
 
             headerRow.appendChild(btnGroup);
@@ -933,6 +939,97 @@ export async function runEstimate() {
     }
 }
 
+function initializeSAReport({ correlation, catInteractions, parcoords, impact, objectives, selected }) {
+    const byId = id => document.getElementById(id);
+    const plotly = window.Plotly;
+    if (!plotly) byId('plotly-unavailable').style.display = 'block';
+
+    function populate(id, keys, initial, label = key => key) {
+        const select = byId(id);
+        for (const key of keys) select.add(new Option(label(key), key));
+        if (keys.includes(initial)) select.value = initial;
+        return select;
+    }
+
+    if (correlation) {
+        byId('num-corr-section').style.display = 'block';
+        plotly?.newPlot('sa-num-corr', correlation.data, correlation.layout, { responsive: true });
+        bindSACsv(byId('report-corr-csv'), () => downloadCorrelationCsv(correlation.data[0]));
+    }
+
+    const pairs = Object.keys(catInteractions);
+    if (pairs.length) {
+        byId('cat-section').style.display = 'block';
+        const pairSelect = populate('report-cat-pair', pairs, selected.pair);
+        const objectiveSelect = populate('report-cat-obj', objectives, selected.catObjective);
+        const graph = byId('sa-cat-interactions-container');
+        function updateCatPlot() {
+            const pair = pairSelect.value;
+            const objective = objectiveSelect.value;
+            const data = catInteractions[pair]?.[objective];
+            bindSACsv(byId('report-cat-csv'), data ? () => downloadInteractionCsv(data, pair, objective) : null);
+            if (!data) {
+                plotly?.purge(graph);
+                graph.textContent = 'No data for this combination.';
+                return;
+            }
+            const [row, col] = pair.split(' vs ');
+            const trace = { z: data.z, x: data.x, y: data.y, type: 'heatmap', colorscale: 'RdBu', zmin: 0, zmax: 1 };
+            const layout = {
+                title: 'Optimal Outcome: ' + objective,
+                xaxis: { title: col, automargin: true }, yaxis: { title: row, automargin: true },
+                margin: { l: 150, b: 80, t: 50, r: 50 }, height: 500
+            };
+            plotly?.newPlot(graph, [trace], layout, { responsive: true });
+        }
+        pairSelect.onchange = objectiveSelect.onchange = updateCatPlot;
+        updateCatPlot();
+    }
+
+    const pcKeys = Object.keys(parcoords);
+    if (pcKeys.length) {
+        byId('parcoords-section').style.display = 'block';
+        const select = populate('report-parcoords-obj', pcKeys, selected.pcObjective);
+        const graph = byId('sa-report-parcoords');
+        function updatePCPlot() {
+            const objective = select.value;
+            const plot = parcoords[objective];
+            if (graph.data) plotly?.purge(graph);
+            plotly?.newPlot(graph, plot.data, plot.layout, { responsive: true });
+            bindSACsv(byId('report-pc-csv'),
+                () => downloadParcoordsCsv(graph.data?.[0] ?? plot.data[0], objective));
+        }
+        select.onchange = updatePCPlot;
+        updatePCPlot();
+    }
+
+    const impactKeys = Object.keys(impact);
+    if (impactKeys.length) {
+        byId('impact-section').style.display = 'block';
+        const select = populate('report-impact-obj', impactKeys, selected.impactObjective, key => impact[key].objDisplay);
+        const bar = byId('report-impact-bar');
+        const shap = byId('report-impact-shap');
+        function updateImpactPlot() {
+            const objective = select.value;
+            const plot = impact[objective];
+            byId('report-impact-heading').textContent = 'Feature Impact: ' + plot.objDisplay;
+            if (bar.data) plotly?.purge(bar);
+            if (shap.data) plotly?.purge(shap);
+            shap.textContent = '';
+            plotly?.newPlot(bar, plot.barData, plot.barLayout, { responsive: true });
+            if (plot.hasShap) {
+                plotly?.newPlot(shap, plot.shapTraces, plot.shapLayout, { responsive: true });
+            } else {
+                shap.textContent = 'No SHAP data available for this model.';
+            }
+            bindSACsv(byId('report-importance-csv'), () => downloadImportanceCsv(plot, objective));
+            bindSACsv(byId('report-shap-csv'), plot.hasShap ? () => downloadShapCsv(plot, objective, shap) : null);
+        }
+        select.onchange = updateImpactPlot;
+        updateImpactPlot();
+    }
+}
+
 export async function exportSAReport() {
     const overlay = document.getElementById('loading-overlay');
     document.getElementById('loading-text').textContent = "Generating Dynamic Report...";
@@ -942,23 +1039,36 @@ export async function exportSAReport() {
         const timestamp   = new Date().toLocaleString();
         const activeModel = document.getElementById('sa-model-select').options[document.getElementById('sa-model-select').selectedIndex].text;
 
-        const plotsData  = [];
-        const capturePlot = (id, title) => {
-            const el = document.getElementById(id);
-            if (!el || !el.data) return;
-            plotsData.push({ id, title, data: el.data, layout: el.layout });
+        const graph = document.getElementById('sa-num-corr');
+        const selected = {
+            pair: document.getElementById('sa-cat-pair-select')?.value,
+            catObjective: document.getElementById('sa-cat-obj-select')?.value,
+            pcObjective: document.getElementById('sa-parcoords-obj-select')?.value,
+            impactObjective: document.getElementById('sa-impact-obj-select')?.value
         };
-
-        capturePlot('sa-num-corr', 'Numerical Correlation Matrix');
-        document.querySelectorAll('[id^="sa-parcoords-"]').forEach(el => {
-            capturePlot(el.id, el.layout?.title?.text || el.layout?.title || 'Parallel Coordinates');
-        });
-        const reliabilityHtml  = document.getElementById('sa-reliability-info').innerHTML;
-        const catInteractions  = window.lastSAResult ? window.lastSAResult.cat_interactions : {};
-        const objNames         = window.lastSAResult ? window.lastSAResult.extended_obj_names : [];
-        const parcoordsData    = window.saParcoordsPlotData || {};
-        const impactPlotData   = window.saImpactPlotData || {};
-        const scriptJson       = value => JSON.stringify(value).replace(/</g, '\\u003c');
+        const parcoords = { ...window.saParcoordsPlotData };
+        const pcTrace = document.getElementById('sa-parcoords-container')?.data?.[0];
+        if (pcTrace && parcoords[selected.pcObjective]) {
+            parcoords[selected.pcObjective] = { ...parcoords[selected.pcObjective], data: [pcTrace] };
+        }
+        const impact = { ...window.saImpactPlotData };
+        const shapRange = document.getElementById('sa-shap-active')?._fullLayout?.xaxis?.range;
+        const activeImpact = impact[selected.impactObjective];
+        if (activeImpact?.hasShap && shapRange) {
+            impact[selected.impactObjective] = {
+                ...activeImpact, shapLayout: { ...activeImpact.shapLayout,
+                    xaxis: { ...activeImpact.shapLayout.xaxis, range: shapRange, autorange: false } }
+            };
+        }
+        const state = {
+            selected, parcoords, impact,
+            correlation: window.lastSAResult?.num_features?.length && graph?.data?.length
+                ? { data: graph.data, layout: graph.layout } : null,
+            catInteractions: window.lastSAResult?.cat_interactions ?? {},
+            objectives: window.lastSAResult?.extended_obj_names ?? []
+        };
+        const reliabilityHtml = document.getElementById('sa-reliability-info').innerHTML;
+        const scriptJson = value => JSON.stringify(value).replace(/</g, '\\u003c');
 
         let reportHtml = `
 <!DOCTYPE html>
@@ -987,6 +1097,7 @@ export async function exportSAReport() {
         .full-plot { width: 100%; height: 500px; }
         .controls { display: flex; gap: 15px; margin-bottom: 20px; background: #f8fafc; padding: 15px; border-radius: 8px; border: 1px solid #e2e8f0; }
         .tweak-item { flex: 1; display: flex; flex-direction: column; gap: 5px; }
+        button { padding: 6px 12px; margin-bottom: 12px; cursor: pointer; }
         select { padding: 8px; border-radius: 6px; border: 1px solid #cbd5e1; background: white; font-family: inherit; }
     </style>
 </head>
@@ -1009,23 +1120,21 @@ export async function exportSAReport() {
 
     <div class="card" id="num-corr-section" style="display:none;">
         <h2>Numerical Correlation Matrix</h2>
+        <button type="button" id="report-corr-csv" disabled>Download CSV</button>
         <div id="sa-num-corr" class="full-plot"></div>
     </div>
 
     <div class="card" id="cat-section" style="display:none;">
         <h2>Categorical Interaction Analysis</h2>
+        <button type="button" id="report-cat-csv" disabled>Download CSV</button>
         <div class="controls">
             <div class="tweak-item">
                 <label>Select Pair:</label>
-                <select id="report-cat-pair">
-                    ${Object.keys(catInteractions).map(p => `<option value="${p}">${p}</option>`).join('')}
-                </select>
+                <select id="report-cat-pair"></select>
             </div>
             <div class="tweak-item">
                 <label>Select Objective:</label>
-                <select id="report-cat-obj">
-                    ${objNames.map(o => `<option value="${o}">${o}</option>`).join('')}
-                </select>
+                <select id="report-cat-obj"></select>
             </div>
         </div>
         <div id="sa-cat-interactions-container" class="full-plot"></div>
@@ -1033,12 +1142,11 @@ export async function exportSAReport() {
 
     <div class="card" id="parcoords-section" style="display:none;">
         <h2>Parallel Coordinates Analysis</h2>
+        <button type="button" id="report-pc-csv" disabled>Download CSV</button>
         <div class="controls">
             <div class="tweak-item">
                 <label>Select Objective to Color By:</label>
-                <select id="report-parcoords-obj">
-                    ${Object.keys(parcoordsData).map(o => `<option value="${o}">${o}</option>`).join('')}
-                </select>
+                <select id="report-parcoords-obj"></select>
             </div>
         </div>
         <div id="sa-report-parcoords" class="full-plot"></div>
@@ -1046,6 +1154,8 @@ export async function exportSAReport() {
 
     <div class="card" id="impact-section" style="display:none;">
         <h2>Feature Impact Analysis</h2>
+        <button type="button" id="report-importance-csv" disabled>Importance CSV</button>
+        <button type="button" id="report-shap-csv" disabled>SHAP CSV</button>
         <div class="controls">
             <div class="tweak-item">
                 <label for="report-impact-obj">Select Objective:</label>
@@ -1059,97 +1169,13 @@ export async function exportSAReport() {
         </div>
     </div>
     <div class="card" id="plotly-unavailable" style="display:none;">
-        Plots could not load. Open this report with an internet connection and refresh the page.
+        The CSV downloads work offline. To display the plots, open this report with an internet connection.
     </div>
 
     <script>
-        const plotsData       = ${scriptJson(plotsData)};
-        const catInteractions = ${scriptJson(catInteractions)};
-        const parcoordsData   = ${scriptJson(parcoordsData)};
-        const impactPlotData  = ${scriptJson(impactPlotData)};
-
-        if (typeof Plotly === 'undefined') {
-            document.getElementById('plotly-unavailable').style.display = 'block';
-        } else {
-
-        const corrPlot = plotsData.find(p => p.id === 'sa-num-corr');
-        if (corrPlot) {
-            document.getElementById('num-corr-section').style.display = 'block';
-            Plotly.newPlot('sa-num-corr', corrPlot.data, corrPlot.layout, { responsive: true });
-        }
-
-        if (Object.keys(catInteractions).length > 0) {
-            document.getElementById('cat-section').style.display = 'block';
-            const updateCatPlot = () => {
-                const pair = document.getElementById('report-cat-pair').value;
-                const obj  = document.getElementById('report-cat-obj').value;
-                const data = (catInteractions[pair] || {})[obj];
-                if (!data) return;
-                const trace = { z: data.z, x: data.x, y: data.y, type: 'heatmap', colorscale: 'RdBu', zmin: 0, zmax: 1 };
-                const layout = {
-                    title: \`Optimal Outcome: \${obj}\`,
-                    xaxis: { title: pair.split(' vs ')[1], automargin: true },
-                    yaxis: { title: pair.split(' vs ')[0], automargin: true },
-                    margin: { l: 150, b: 80, t: 50, r: 50 }, height: 500
-                };
-                Plotly.newPlot('sa-cat-interactions-container', [trace], layout, { responsive: true });
-            };
-            document.getElementById('report-cat-pair').addEventListener('change', updateCatPlot);
-            document.getElementById('report-cat-obj').addEventListener('change',  updateCatPlot);
-            updateCatPlot();
-        }
-
-        const pcKeys = Object.keys(parcoordsData);
-        if (pcKeys.length > 0) {
-            document.getElementById('parcoords-section').style.display = 'block';
-            const pcContainer = document.getElementById('sa-report-parcoords');
-            const updatePCPlot = () => {
-                const obj = document.getElementById('report-parcoords-obj').value;
-                const pObj = parcoordsData[obj];
-                if (!pObj) return;
-                try { Plotly.purge(pcContainer); } catch(e) {}
-                Plotly.newPlot(pcContainer, pObj.data, pObj.layout, { responsive: true });
-            };
-            document.getElementById('report-parcoords-obj').addEventListener('change', updatePCPlot);
-            updatePCPlot();
-        }
-
-        const impKeys = Object.keys(impactPlotData);
-        if (impKeys.length > 0) {
-            const impactSection = document.getElementById('impact-section');
-            impactSection.style.display = 'block';
-            const objectiveSelect = document.getElementById('report-impact-obj');
-            const heading = document.getElementById('report-impact-heading');
-            const barDiv = document.getElementById('report-impact-bar');
-            const shapDiv = document.getElementById('report-impact-shap');
-
-            impKeys.forEach(objKey => {
-                const option = document.createElement('option');
-                option.value = objKey;
-                option.textContent = impactPlotData[objKey].objDisplay;
-                objectiveSelect.appendChild(option);
-            });
-
-            const updateImpactPlot = () => {
-                const pObj = impactPlotData[objectiveSelect.value];
-                if (!pObj) return;
-                heading.textContent = 'Feature Impact: ' + pObj.objDisplay;
-                if (barDiv.data) Plotly.purge(barDiv);
-                if (shapDiv.data) Plotly.purge(shapDiv);
-                barDiv.innerHTML = '';
-                shapDiv.innerHTML = '';
-
-                Plotly.newPlot(barDiv, pObj.barData, pObj.barLayout, { responsive: true });
-                if (pObj.hasShap) {
-                    Plotly.newPlot(shapDiv, pObj.shapTraces, pObj.shapLayout, { responsive: true });
-                } else {
-                    shapDiv.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#94a3b8;font-style:italic;">No SHAP data available for this model.</div>';
-                }
-            };
-            objectiveSelect.addEventListener('change', updateImpactPlot);
-            updateImpactPlot();
-        }
-        }
+        ${[exportCsvRows, _downloadCSV, bindSACsv, downloadCorrelationCsv, downloadInteractionCsv,
+            downloadParcoordsCsv, downloadImportanceCsv, downloadShapCsv, initializeSAReport].join('\n')}
+        initializeSAReport(${scriptJson(state)});
     <\/script>
 </body>
 </html>`;

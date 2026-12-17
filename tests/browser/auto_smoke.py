@@ -140,6 +140,15 @@ def run_direct(browser, transfer=False):
     snapshot = page.evaluate('({data:window.currentData, iterations:window.autoCurrentIteration})')
     assert snapshot['iterations'] == 1
     assert snapshot['data'][-1][-1] == 42
+    page.locator('.module-btn[data-module="auto"]').click()
+    entries = page.locator('#auto-activity-log > *').all_text_contents()
+    with page.expect_download() as event:
+        page.locator('#save-auto-log-btn').click()
+    log = event.value
+    assert log.suggested_filename.startswith('cedos_auto_') and log.suggested_filename.endswith('.txt')
+    saved = log.path().read_text(encoding='utf-8')
+    assert 'Measured batches: 1' in saved and 'State: completed' in saved
+    assert entries and all(entry in saved for entry in entries)
     assert not errors, errors
     page.close()
     return 'direct TransBO' if transfer else 'direct BO'

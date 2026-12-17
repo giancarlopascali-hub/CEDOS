@@ -13,28 +13,28 @@ export function safeAddListener(id, event, callback) {
 }
 
 export function exportData(data, columns) {
-    // Build CSV entirely client-side — no server round-trip needed
+    exportCsvRows([columns, ...data], 'export.csv');
+}
+
+// Kept self-contained so a saved SA report can embed the same CSV writer.
+export function exportCsvRows(rows, filename) {
     const escape = (v) => {
         const s = (v === null || v === undefined) ? '' : String(v);
-        return s.includes(',') || s.includes('"') || s.includes('\n')
+        return /[",\r\n]/.test(s)
             ? `"${s.replace(/"/g, '""')}"` : s;
     };
-    const rows = [
-        columns.map(escape).join(','),
-        ...data.map(row => row.map(escape).join(','))
-    ];
-    const csv  = rows.join('\r\n');
+    const csv  = rows.map(row => row.map(escape).join(',')).join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a');
-    a.href = url; a.download = 'export.csv'; a.click();
+    a.href = url; a.download = filename.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_'); a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 export function detectParetoIndices(data, objCols) {
     const dataPoints = data.map(r => {
         const point = {};
-        objCols.forEach(col => point[col] = parseFloat(r[window.currentColumns.indexOf(col)]) || 0);
+        objCols.forEach(col => point[col] = Number(r[window.currentColumns.indexOf(col)]));
         return point;
     });
 
@@ -45,13 +45,13 @@ export function detectParetoIndices(data, objCols) {
             let p2StrictlyBetterThanP1 = false;
 
             for (const col of objCols) {
-                const config = window.objectiveConfigs[col] || { type: 'maximize', importance: 100 };
+                const { type = 'maximize', target: targetValue } = window.objectiveConfigs[col] || {};
                 const v1 = p1[col], v2 = p2[col];
-                const target = parseFloat(config.target || 0);
+                const target = Number(targetValue) || 0;
 
                 let v1Score, v2Score;
-                if      (config.type === 'maximize') { v1Score = v1;               v2Score = v2; }
-                else if (config.type === 'minimize') { v1Score = -v1;              v2Score = -v2; }
+                if      (type === 'maximize') { v1Score = v1;               v2Score = v2; }
+                else if (type === 'minimize') { v1Score = -v1;              v2Score = -v2; }
                 else                                 { v1Score = -Math.abs(v1 - target); v2Score = -Math.abs(v2 - target); }
 
                 if (v2Score < v1Score) p2AtLeastAsGoodAsP1   = false;

@@ -2,6 +2,7 @@ import {
     buildObjectiveTrendTraces, buildGlobalSuccessTrendTraces, getTrendObjectives,
     createGlobalSuccessReference, globalSuccessReferenceKey
 } from './objective_trend.js';
+import { exportCsvRows } from '../utils.js';
 
 let reference = null;
 const views = new Map();
@@ -12,11 +13,13 @@ function viewState(module) {
 }
 
 function invalidateRequests() {
-    for (const state of views.values()) {
+    for (const [module, state] of views) {
         state.token++;
         state.controller?.abort();
         state.controller = null;
         state.scopeCache = null;
+        const button = document.getElementById(`${module}-trend-csv`);
+        if (button) button.disabled = true;
     }
 }
 
@@ -40,6 +43,47 @@ function message(plot, text) {
     paragraph.style.cssText = 'padding:3rem 1rem;text-align:center;color:var(--text-secondary);';
     paragraph.textContent = text;
     plot.appendChild(paragraph);
+}
+
+function visibleTrendTraces(plot) {
+    return (plot.data || []).filter(trace => trace.visible !== false && trace.visible !== 'legendonly');
+}
+
+function downloadTrend(plot, module, objectives, scoreReference, priorSettings) {
+    const traces = visibleTrendTraces(plot);
+    if (!traces.length) return;
+    const scope = plot.layout.meta.scope === 'matches' ? 'Current Prior matches' : 'All data';
+    const rows = [['Record type', 'Experiment (dataset row)', 'Objective', 'Series', 'Value',
+        'Value observed at row', 'Goal', 'Target', 'Dataset scope', 'Setting', 'Setting value']];
+    for (const trace of traces) {
+        const { objective, kind, optimizationType } = trace.meta;
+        const target = objectives.find(o => o.name === objective)?.target;
+        trace.x.forEach((row, i) => {
+            rows.push(['Point', row, scoreReference ? 'Global Success (%)' : objective, kind, trace.y[i],
+                kind === 'best-so-far' ? trace.customdata[i][0] : row,
+                optimizationType, scoreReference ? null : target, scope, '', '']);
+        });
+    }
+    const addSetting = (key, value, objective = {}) => {
+        rows.push(['Setting', '', objective.name, '', '', '', objective.type, objective.target, scope, key, value]);
+    };
+    if (scoreReference) {
+        addSetting('Reference experiments', scoreReference.baselineRowCount);
+        for (const obj of scoreReference.objectives) {
+            // Bounds are frozen, while the current plot can use edited importance values.
+            addSetting('Importance', objectives.find(o => o.name === obj.name).importance, obj);
+            const units = obj.type === 'target' ? ' (distance to target)' : '';
+            const sign = obj.type === 'maximize' ? 1 : -1;
+            addSetting('Reference at 0%' + units, sign * obj.worst, obj);
+            addSetting('Reference at 100%' + units, sign * obj.best, obj);
+        }
+    }
+    if (priorSettings) {
+        addSetting('Prior combination', priorSettings.combine);
+        for (const prior of priorSettings.priors) addSetting('Prior: ' + prior.name, JSON.stringify(prior));
+    }
+    const name = module === 'bo' ? 'BO' : 'TransBO';
+    exportCsvRows(rows, `${name}_${scoreReference ? 'Global_success' : 'Objective_trend'}_${scope.replaceAll(' ', '_')}.csv`);
 }
 
 function option(value, label) {
@@ -94,6 +138,9 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
     state.render = () => renderObjectiveTrend({ module, makeScopePayload });
     state.controller?.abort();
     const token = ++state.token;
+    const csv = document.getElementById(`${module}-trend-csv`);
+    csv.disabled = true;
+    csv.onclick = null;
     const columns = window.currentColumns || [];
     const data = window.currentData || [];
     const roles = window.columnRoles || {};
@@ -144,11 +191,13 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
         && window.cedos?.datasetRevision === datasetRevision
         && window.cedos?.configRevision === configRevision;
     let rowIndices;
+    let priorSettings;
     let scopeDescription = `All data: ${data.length} dataset rows.`;
     if (module === 'tbo' && state.scope === 'matches') {
         const cacheKey = `${datasetRevision}:${configRevision}`;
         try {
             let result = state.scopeCache?.key === cacheKey ? state.scopeCache.result : null;
+            priorSettings = state.scopeCache?.settings;
             if (!result) {
                 info.textContent = 'Checking current Prior matches…';
                 message(plot, 'Checking current Prior matches…');
@@ -158,9 +207,11 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
                 if (!isCurrent()) return;
                 const controller = new AbortController();
                 state.controller = controller;
+                const payload = makeScopePayload();
+                priorSettings = { combine: payload.prior_combine, priors: payload.priors };
                 const response = await fetch('/transfer_trend_scope', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(makeScopePayload()), signal: controller.signal
+                    body: JSON.stringify(payload), signal: controller.signal
                 });
                 result = await response.json();
                 if (!response.ok || result.error) throw new Error(result.error || `Prior matching failed (HTTP ${response.status}).`);
@@ -169,7 +220,7 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
                     throw new Error('The Prior match response did not identify valid dataset rows.');
                 }
                 if (!isCurrent()) return;
-                state.scopeCache = { key: cacheKey, result };
+                state.scopeCache = { key: cacheKey, result, settings: priorSettings };
             }
             rowIndices = result.row_indices;
             scopeDescription = result.prior_count
@@ -219,7 +270,18 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
             try { Plotly.purge(plot); } catch (_) { /* First render. */ }
             plot.replaceChildren();
             await Plotly.newPlot(plot, traces, layout, { responsive: true });
-            if (isCurrent()) { try { Plotly.Plots.resize(plot); } catch (_) { /* View may have changed. */ } }
+            if (isCurrent()) {
+                csv.onclick = () => {
+                    if (isCurrent()) downloadTrend(plot, module, objectives, layout.meta.globalSuccessReference, priorSettings);
+                };
+                const updateExport = () => {
+                    if (isCurrent()) csv.disabled = visibleTrendTraces(plot).length === 0;
+                };
+                updateExport();
+                plot.on?.('plotly_restyle', updateExport);
+                // Plotly schedules the resize. A tab switch can hide this plot before it runs.
+                try { Promise.resolve(Plotly.Plots.resize(plot)).catch(() => {}); } catch (_) { /* Already hidden. */ }
+            }
         } catch (error) {
             if (isCurrent()) {
                 info.textContent = `The trend could not be drawn: ${error.message}`;

@@ -1,7 +1,7 @@
 import './state.js';
 import { initObjectiveTrendViews } from './modules/objective_trend_view.js';
 import cedos, { initCEDOS } from './cedos.js';
-import { safeAddListener, exportData, detectParetoIndices, detectColumnIsNumeric, rebalanceRemaining, rebalanceObjectiveConfigs, updateRangePlaceholder, formatCategoricalChoices, uniqueCategoricalChoices } from './utils.js';
+import { safeAddListener, exportData, detectColumnIsNumeric, rebalanceRemaining, rebalanceObjectiveConfigs, updateRangePlaceholder, formatCategoricalChoices, uniqueCategoricalChoices } from './utils.js';
 import { runDoE, renderDoEResults, rebalanceDoEDOM, attachDeleteEvents } from './modules/doe.js';
 import { abortBO, renderBOSetup, runBO, runBOEstimate, renderBOVisualization, renderTrendPlot, renderParetoPlot, updateAcqSelectForMultiObj } from './modules/bo.js';
 import { renderSASetup, runSA, runEstimate, exportSAReport, abortSA } from './modules/sa.js';
@@ -763,13 +763,6 @@ function initButtons() {
         const cols     = [...featCols, ...objCols.map(c => `${c} (Result)`)];
         const exportArr = Array.from(rows).map(tr => Array.from(tr.querySelectorAll('td')).map(td => td.textContent.trim()));
         exportData(exportArr, cols);
-    });
-
-    safeAddListener('pareto-export-btn', 'click', () => {
-        const objCols      = window.currentColumns.filter(c => window.columnRoles[c] === 'objective');
-        const paretoIndices = detectParetoIndices(window.currentData, objCols);
-        const paretoData   = window.currentData.filter((_, i) => paretoIndices.includes(i));
-        exportData(paretoData, window.currentColumns);
     });
 
     const applyHighlight = (tableId, type) => {

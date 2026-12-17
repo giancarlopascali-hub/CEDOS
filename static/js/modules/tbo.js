@@ -7,6 +7,7 @@
 import {
     safeAddListener,
     exportData,
+    exportCsvRows,
     rebalanceRemaining,
     rebalanceObjectiveConfigs,
     updateRangePlaceholder,
@@ -20,7 +21,11 @@ import {
 } from '../utils.js';
 import { updateAllConstraintsDropdowns } from './constraints.js';
 import { renderObjectiveTrend } from './objective_trend_view.js';
+import { surfaceCsvControl } from './surface_csv.js';
+
 import { objectiveWeightsAreEqual, recommendedMultiObjectiveMethod } from './bo_workload.js';
+
+const surfaceCsv = surfaceCsvControl('tbo');
 
 /**
  * Safely parses a fetch Response as JSON.
@@ -154,7 +159,19 @@ function tboTrainingContextKey({ features, objectives, priors, priorCombine, twe
     });
 }
 
+let weightChartRevision = 0;
+function clearWeightCsv() {
+    weightChartRevision += 1;
+    const button = document.getElementById('tbo-weight-csv');
+    if (button) {
+        button.classList.add('hidden');
+        button.onclick = null;
+        button.disabled = true;
+    }
+}
+
 function clearTBOResultsForNewRun() {
+    clearWeightCsv();
     latestTBOResults = null;
     reusableTBOTraining = null;
     window.transferDiagnostics = null;
@@ -1716,6 +1733,8 @@ function formatPriorAcceptanceRule(stats) {
 
 /** Renders transfer diagnostics and the per-row relevance chart. */
 export function renderTransferDiagnostics(transfer) {
+    clearWeightCsv();
+    const revision = weightChartRevision;
     const section = document.getElementById('tbo-diagnostics-section');
     if (!section || !transfer) return;
 
@@ -1863,7 +1882,18 @@ export function renderTransferDiagnostics(transfer) {
             paper_bgcolor: '#ffffff'
         };
 
-        window.Plotly.newPlot('tbo-weight-chart', [trace], layout, { responsive: true, displayModeBar: false });
+        Promise.resolve(window.Plotly.newPlot('tbo-weight-chart', [trace], layout, {
+            responsive: true, displayModeBar: false
+        })).then(() => {
+            const button = document.getElementById('tbo-weight-csv');
+            if (!button || revision !== weightChartRevision) return;
+            button.classList.remove('hidden');
+            button.disabled = false;
+            button.onclick = () => exportCsvRows([
+                ['Dataset row', 'Combined prior relevance', 'Prior combination'],
+                ...weights.map((weight, i) => [xLabels[i], weight, transfer.prior_combine_rule])
+            ], 'TransBO_Prior_Weights.csv');
+        }).catch(error => console.warn('Prior weight chart could not be displayed.', error));
     }
 }
 
@@ -2199,6 +2229,7 @@ export function initTBOVisualizationDropdown() {
     const select = document.getElementById('tbo-vis-type-select');
     if (select && !select.dataset.tboInitialized) {
         select.dataset.tboInitialized = 'true';
+        surfaceCsv.observeControls(cancelActiveTBOPlot);
         select.addEventListener('change', () => {
             renderTBOVisualization();
         });
@@ -2270,6 +2301,7 @@ function buildTBOFixedInput(f, cssClass) {
 }
 
 export function renderTBOVisualization() {
+    surfaceCsv.invalidate();
     const section = document.getElementById('tbo-visualization-section');
     if (!section) return;
 
@@ -2294,6 +2326,7 @@ export function renderTBOVisualization() {
 
     const viewType = document.getElementById('tbo-vis-type-select')?.value || 'trend';
     document.getElementById('tbo-trend-options')?.classList.toggle('hidden', viewType !== 'trend');
+    document.getElementById('tbo-surface-csv')?.classList.toggle('hidden', viewType === 'trend');
     const trendPlotEl   = document.getElementById('tbo-trend-plot');
     const contourPlotEl = document.getElementById('tbo-contour-plot');
     const surfacePlotEl = document.getElementById('tbo-surface-plot');
@@ -2521,6 +2554,7 @@ function setTBOPlotCancelEnabled(enabled) {
 }
 
 async function cancelActiveTBOPlot({ showMessage = false } = {}) {
+    if (showMessage) surfaceCsv.invalidate();
     const controller = window.tboSurfaceAbortController;
     const jobId = activeTBOSurfaceJobId;
     window.tboPlotRequestVersion = (window.tboPlotRequestVersion || 0) + 1;
@@ -2684,6 +2718,7 @@ function buildTBOExperimentTraces(result, threeDimensional) {
 }
 
 async function updateTBOContourPlot() {
+    const isCurrent = surfaceCsv.begin();
     const xFeat = document.getElementById('tbo-contour-x')?.value;
     const yFeat = document.getElementById('tbo-contour-y')?.value;
     const obj = document.getElementById('tbo-contour-obj')?.value;
@@ -2726,7 +2761,7 @@ async function updateTBOContourPlot() {
 
     try {
         const result = await calculateTBOPlot(payload, plotContainer, 'Computing response surface');
-        if (!result) return;
+        if (!result || !isCurrent()) return;
         const contourTrace = {
             x: result.x,
             y: result.y,
@@ -2739,15 +2774,17 @@ async function updateTBOContourPlot() {
         };
         try { Plotly.purge(plotContainer); } catch (_) {}
         plotContainer.innerHTML = '';
-        Plotly.newPlot(plotContainer, [contourTrace, ...buildTBOExperimentTraces(result, false)], {
+        const traces = [contourTrace, ...buildTBOExperimentTraces(result, false)];
+        await Plotly.newPlot(plotContainer, traces, {
             title: `TransBO Response Surface: ${obj} vs (${xFeat}, ${yFeat})`,
             xaxis: { title: xFeat },
             yaxis: { title: yFeat },
             margin: { l: 60, r: 40, t: 50, b: 60 },
             legend: { orientation: 'h', y: -0.15 },
         }, { responsive: true });
+        if (isCurrent()) surfaceCsv.enable(plotContainer, traces, result, payload);
     } catch (error) {
-        if (error.name === 'AbortError') return;
+        if (!isCurrent() || error.name === 'AbortError') return;
         console.error('Contour plot error:', error);
         try { Plotly.purge(plotContainer); } catch (_) {}
         plotContainer.innerHTML = `<div style="color:red;padding:1rem;">Contour calculation error: ${error.message}</div>`;
@@ -2755,6 +2792,7 @@ async function updateTBOContourPlot() {
 }
 
 async function updateTBOSurfacePlot() {
+    const isCurrent = surfaceCsv.begin();
     const xFeat = document.getElementById('tbo-surf-x')?.value;
     const yFeat = document.getElementById('tbo-surf-y')?.value;
     const zObj = document.getElementById('tbo-surf-z')?.value;
@@ -2803,7 +2841,7 @@ async function updateTBOSurfacePlot() {
 
     try {
         const result = await calculateTBOPlot(payload, plotContainer, 'Generating 3D response surface');
-        if (!result) return;
+        if (!result || !isCurrent()) return;
         const surfaceTrace = {
             x: result.x,
             y: result.y,
@@ -2816,7 +2854,8 @@ async function updateTBOSurfacePlot() {
         };
         try { Plotly.purge(plotContainer); } catch (_) {}
         plotContainer.innerHTML = '';
-        Plotly.newPlot(plotContainer, [surfaceTrace, ...buildTBOExperimentTraces(result, true)], {
+        const traces = [surfaceTrace, ...buildTBOExperimentTraces(result, true)];
+        await Plotly.newPlot(plotContainer, traces, {
             title: `3D TransBO Surrogate: ${zObj} vs (${xFeat}, ${yFeat})`,
             scene: {
                 xaxis: { title: xFeat },
@@ -2826,8 +2865,9 @@ async function updateTBOSurfacePlot() {
             margin: { l: 20, r: 20, t: 40, b: 20 },
             legend: { orientation: 'h', y: -0.1 },
         }, { responsive: true });
+        if (isCurrent()) surfaceCsv.enable(plotContainer, traces, result, payload);
     } catch (error) {
-        if (error.name === 'AbortError') return;
+        if (!isCurrent() || error.name === 'AbortError') return;
         console.error('3D surface plot error:', error);
         try { Plotly.purge(plotContainer); } catch (_) {}
         plotContainer.innerHTML = `<div style="color:red;padding:1rem;">3D surface calculation error: ${error.message}</div>`;

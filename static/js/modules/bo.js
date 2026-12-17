@@ -1,5 +1,5 @@
 import {
-    exportData,
+    exportCsvRows,
     detectParetoIndices,
     wireSelectAll,
     rebalanceObjectiveConfigs,
@@ -13,11 +13,15 @@ import {
 } from '../utils.js';
 import { updateAllConstraintsDropdowns } from './constraints.js';
 import { renderObjectiveTrend } from './objective_trend_view.js';
+import { surfaceCsvControl } from './surface_csv.js';
+
 import {
     estimateBOWorkload,
     objectiveWeightsAreEqual,
     recommendedMultiObjectiveMethod
 } from './bo_workload.js';
+
+const surfaceCsv = surfaceCsvControl('bo');
 
 let activeBOJobId = sessionStorage.getItem('autoedosActiveBOJobId');
 let activeBORunToken = 0;
@@ -760,6 +764,7 @@ export function initBOVisualizationDropdown() {
     const visSelect = document.getElementById('bo-vis-type-select');
     if (visSelect && !visSelect.dataset.initialized) {
         visSelect.dataset.initialized = 'true';
+        surfaceCsv.observeControls(cancelActiveBOPlot);
         visSelect.addEventListener('change', () => {
             renderBOVisualization();
         });
@@ -792,6 +797,7 @@ function setBOPlotCancelEnabled(enabled) {
 }
 
 async function cancelActiveBOPlot({ showMessage = false } = {}) {
+    if (showMessage) surfaceCsv.invalidate();
     const controller = currentSurfaceAbortController;
     const jobId = currentSurfaceJobId;
     currentSurfaceRequestId += 1;
@@ -834,6 +840,7 @@ function showBOPlotNeedsUpdate(plotElement) {
 }
 
 export function renderBOVisualization({ recalculateSurface = true } = {}) {
+    surfaceCsv.invalidate();
     cancelActiveBOPlot();
     if (!window.currentData || window.currentData.length === 0) {
         try {
@@ -857,6 +864,7 @@ export function renderBOVisualization({ recalculateSurface = true } = {}) {
 
     const viewType = document.getElementById('bo-vis-type-select')?.value || 'trend';
     document.getElementById('bo-trend-options')?.classList.toggle('hidden', viewType !== 'trend');
+    document.getElementById('bo-surface-csv')?.classList.toggle('hidden', viewType === 'trend');
     const trendPlotEl = document.getElementById('trend-plot');
     const contourPlotEl = document.getElementById('bo-contour-plot');
     const surfacePlotEl = document.getElementById('bo-surface-plot');
@@ -1176,6 +1184,7 @@ async function calculateBOPlot(payload, plotContainer, message) {
 }
 
 async function updateContourPlot() {
+    const isCurrent = surfaceCsv.begin();
     const xFeat = document.getElementById('bo-contour-x')?.value;
     const yFeat = document.getElementById('bo-contour-y')?.value;
     const colorObj = document.getElementById('bo-contour-obj')?.value;
@@ -1232,21 +1241,22 @@ async function updateContourPlot() {
         kernel: document.getElementById('kernel-select')?.value || 'matern52'
     };
 
+    const payload = {
+        data: window.currentData,
+        columns: window.currentColumns,
+        features,
+        objectives,
+        tweaks,
+        x_feat: xFeat,
+        y_feat: yFeat,
+        z_axis: effectiveColorObj,
+        color_obj: effectiveColorObj,
+        fixed_values: fixedValues,
+        resolution: res
+    };
     try {
-        const result = await calculateBOPlot({
-            data: window.currentData,
-            columns: window.currentColumns,
-            features,
-            objectives,
-            tweaks,
-            x_feat: xFeat,
-            y_feat: yFeat,
-            z_axis: effectiveColorObj,
-            color_obj: effectiveColorObj,
-            fixed_values: fixedValues,
-            resolution: res
-        }, plotContainer, 'Computing response surface');
-        if (!result) return;
+        const result = await calculateBOPlot(payload, plotContainer, 'Computing response surface');
+        if (!result || !isCurrent()) return;
 
         const contourTrace = {
             x: result.x,
@@ -1315,9 +1325,10 @@ async function updateContourPlot() {
             height: 500,
             legend: { orientation: 'h', y: -0.15 }
         }, { responsive: true });
+        if (isCurrent()) surfaceCsv.enable(plotContainer, traces, result, payload);
 
     } catch (err) {
-        if (err.name === 'AbortError') return;
+        if (!isCurrent() || err.name === 'AbortError') return;
         try { Plotly.purge(plotContainer); } catch(e) {}
         plotContainer.innerHTML = `<div style="color:red;padding:1rem;">Failed to calculate contour: ${err.message}</div>`;
         console.error(err);
@@ -1325,6 +1336,7 @@ async function updateContourPlot() {
 }
 
 async function updateSurfacePlot() {
+    const isCurrent = surfaceCsv.begin();
     const xFeat = document.getElementById('bo-surf-x')?.value;
     const yFeat = document.getElementById('bo-surf-y')?.value;
     const zAxis = document.getElementById('bo-surf-z')?.value;
@@ -1385,21 +1397,22 @@ async function updateSurfacePlot() {
         kernel: document.getElementById('kernel-select')?.value || 'matern52'
     };
 
+    const payload = {
+        data: window.currentData,
+        columns: window.currentColumns,
+        features,
+        objectives,
+        tweaks,
+        x_feat: xFeat,
+        y_feat: yFeat,
+        z_axis: effectiveZAxis,
+        color_obj: effectiveColorObj,
+        fixed_values: fixedValues,
+        resolution: res
+    };
     try {
-        const result = await calculateBOPlot({
-            data: window.currentData,
-            columns: window.currentColumns,
-            features,
-            objectives,
-            tweaks,
-            x_feat: xFeat,
-            y_feat: yFeat,
-            z_axis: effectiveZAxis,
-            color_obj: effectiveColorObj,
-            fixed_values: fixedValues,
-            resolution: res
-        }, plotContainer, 'Generating 3D response surface');
-        if (!result) return;
+        const result = await calculateBOPlot(payload, plotContainer, 'Generating 3D response surface');
+        if (!result || !isCurrent()) return;
 
         const surfaceTrace = {
             x: result.x,
@@ -1470,183 +1483,149 @@ async function updateSurfacePlot() {
             height: 550,
             legend: { orientation: 'h', y: -0.1 }
         }, { responsive: true });
+        if (isCurrent()) surfaceCsv.enable(plotContainer, traces, result, payload);
 
 
     } catch (err) {
-        if (err.name === 'AbortError') return;
+        if (!isCurrent() || err.name === 'AbortError') return;
         try { Plotly.purge(plotContainer); } catch(e) {}
         plotContainer.innerHTML = `<div style="color:red;padding:1rem;">Failed to calculate surface: ${err.message}</div>`;
         console.error(err);
     }
 }
 
-export function renderParetoPlot() {
-    const objCols   = window.currentColumns.filter(c => window.columnRoles[c] === 'objective' && (window.objectiveConfigs[c] ? window.objectiveConfigs[c].included : true));
-    const featCols  = window.currentColumns.filter(c => window.columnRoles[c] === 'feature');
-    const section   = document.getElementById('pareto-plot-section');
-    const plotEl    = document.getElementById('pareto-plot');
-    const tableCont = document.getElementById('pareto-table-container');
+let paretoRenderId = 0;
+
+export async function renderParetoPlot() {
+    const renderId = ++paretoRenderId;
+    const columns = [...window.currentColumns];
+    const objCols = columns.filter(col => window.columnRoles[col] === 'objective' && window.objectiveConfigs[col]?.included !== false);
+    const featCols = columns.filter(col => window.columnRoles[col] === 'feature');
+    const section = document.getElementById('pareto-plot-section');
+    const plot = document.getElementById('pareto-plot');
+    const table = document.getElementById('pareto-table-container');
     const exportBtn = document.getElementById('pareto-export-btn');
-    const titleEl   = document.getElementById('pareto-title');
+    const titleEl = document.getElementById('pareto-title');
+    exportBtn.onclick = null;
+    exportBtn.disabled = true;
 
-    if (objCols.length < 2) {
-        try { Plotly.purge('pareto-plot'); } catch(e) {}
-        section.classList.add('hidden');
-        return;
+    const axes = objCols.map(col => {
+        const { type = 'maximize', target = 0 } = window.objectiveConfigs[col] || {};
+        const title = type === 'target'
+            ? `Dist. to ${target || 0} (${col})` : `${col} (${type === 'maximize' ? 'Max' : 'Min'})`;
+        return { column: columns.indexOf(col), type, target: Number(target) || 0, title };
+    });
+    const completeData = [];
+    const experimentIds = [];
+    if (axes.length >= 2) {
+        window.currentData.forEach((row, index) => {
+            const complete = axes.every(({ column }) => {
+                const value = row[column];
+                return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+                    && Number.isFinite(Number(value));
+            });
+            if (complete) {
+                completeData.push([...row]);
+                experimentIds.push(index + 1);
+            }
+        });
     }
-
-    const completeData = window.currentData.filter(row =>
-        objCols.every(col => {
-            const val = row[window.currentColumns.indexOf(col)];
-            return val !== '' && !isNaN(parseFloat(val));
-        })
-    );
-
-    if (completeData.length === 0) {
-        try { Plotly.purge('pareto-plot'); } catch(e) {}
+    if (!completeData.length) {
+        try { Plotly.purge(plot); } catch {}
         section.classList.add('hidden');
         return;
     }
 
     section.classList.remove('hidden');
     const paretoIndices = detectParetoIndices(completeData, objCols);
-    const isPareto      = new Array(completeData.length).fill(false);
-    paretoIndices.forEach(idx => isPareto[idx] = true);
-
-    const getHoverText = (idx) => {
-        let text = `<b>Experiment ${idx + 1}</b><br><br>`;
-        objCols.forEach(col  => { text += `${col}: ${completeData[idx][window.currentColumns.indexOf(col)]}<br>`; });
-        text += `<br><i>Conditions:</i><br>`;
-        featCols.forEach(col => { text += `${col}: ${completeData[idx][window.currentColumns.indexOf(col)]}<br>`; });
-        return text;
-    };
-
-    const transformPoints = (indices, colsToUse) => {
-        return indices.map(idx => {
-            const p = {};
-            colsToUse.forEach(col => {
-                const cfg    = window.objectiveConfigs[col];
-                const rawVal = parseFloat(completeData[idx][window.currentColumns.indexOf(col)]) || 0;
-                p[col] = (cfg && cfg.type === 'target') ? Math.abs(rawVal - parseFloat(cfg.target || 0)) : rawVal;
-            });
-            return p;
-        });
-    };
-
-    const getAxisTitle  = (col) => {
-        const cfg = window.objectiveConfigs[col] || { type: 'maximize', target: 0, importance: 100 };
-        return cfg.type === 'target'
-            ? `Dist. to ${cfg.target || 0} (${col})`
-            : `${col} (${cfg.type === 'maximize' ? 'Max' : 'Min'})`;
-    };
-
-    const getAxisLayout = (col) => {
-        const cfg    = window.objectiveConfigs[col] || { type: 'maximize' };
-        const layout = { title: getAxisTitle(col) };
-        if (cfg.type === 'minimize' || cfg.type === 'target') layout.autorange = 'reversed';
-        return layout;
-    };
-
-    if (objCols.length > 3) {
-        titleEl.textContent = "Pareto Optimal Conditions";
-        plotEl.classList.add('hidden');
-        tableCont.classList.remove('hidden');
-        exportBtn.classList.remove('hidden');
-
+    const showTable = axes.length > 3;
+    table.classList.toggle('hidden', !showTable);
+    plot.classList.toggle('hidden', showTable);
+    if (showTable) {
+        titleEl.textContent = 'Pareto Optimal Conditions';
+        const rows = paretoIndices.map(idx => completeData[idx]);
         const head = document.getElementById('pareto-table-head');
         const body = document.getElementById('pareto-table-body');
-
-        head.innerHTML = '<tr>' + window.currentColumns.map(c => `<th>${c}</th>`).join('') + '</tr>';
-        body.innerHTML = paretoIndices.map(idx => {
-            const row = completeData[idx];
-            return '<tr>' + row.map(v => `<td>${v}</td>`).join('') + '</tr>';
-        }).join('');
-
-    } else {
-        titleEl.textContent = "Pareto Front";
-        plotEl.classList.remove('hidden');
-        tableCont.classList.add('hidden');
-        exportBtn.classList.add('hidden');
-
-        let traces = [];
-
-        if (objCols.length === 2) {
-            const dominatedIndices = completeData.map((_, i) => i).filter(i => !isPareto[i]);
-            const optimalIndices   = paretoIndices;
-
-            const dpDominated = transformPoints(dominatedIndices, objCols);
-            const dpOptimal   = transformPoints(optimalIndices,   objCols);
-
-            traces = [
-                {
-                    x: dpDominated.map(p => p[objCols[0]]),
-                    y: dpDominated.map(p => p[objCols[1]]),
-                    customdata:    dominatedIndices.map(i => getHoverText(i)),
-                    hovertemplate: '%{customdata}<extra></extra>',
-                    mode: 'markers', name: 'Dominated', type: 'scatter',
-                    marker: { size: 8, color: '#94a3b8', opacity: 0.5 }
-                },
-                {
-                    x: dpOptimal.map(p => p[objCols[0]]),
-                    y: dpOptimal.map(p => p[objCols[1]]),
-                    customdata:    optimalIndices.map(i => getHoverText(i)),
-                    hovertemplate: '%{customdata}<extra></extra>',
-                    mode: 'markers', name: 'Pareto Optimal', type: 'scatter',
-                    marker: { size: 12, color: '#F97316', symbol: 'circle', line: { width: 1, color: '#EA580C' } }
-                }
-            ];
-
-            Plotly.newPlot('pareto-plot', traces, {
-                title:  `Pareto Front: ${objCols[0]} vs ${objCols[1]}`,
-                xaxis:  getAxisLayout(objCols[0]),
-                yaxis:  getAxisLayout(objCols[1]),
-                autosize: true, margin: { l: 60, r: 40, t: 80, b: 60 },
-                legend: { orientation: 'h', y: -0.2 }
-            }, { responsive: true });
-
-        } else {
-            const cols             = objCols.slice(0, 3);
-            const dominatedIndices = completeData.map((_, i) => i).filter(i => !isPareto[i]);
-            const optimalIndices   = paretoIndices;
-
-            const dpDominated = transformPoints(dominatedIndices, cols);
-            const dpOptimal   = transformPoints(optimalIndices,   cols);
-
-            traces = [
-                {
-                    x: dpDominated.map(p => p[cols[0]]),
-                    y: dpDominated.map(p => p[cols[1]]),
-                    z: dpDominated.map(p => p[cols[2]]),
-                    customdata: dominatedIndices.map(i => getHoverText(i)),
-                    hovertemplate: '%{customdata}<extra></extra>',
-                    mode: 'markers', name: 'Dominated', type: 'scatter3d',
-                    marker: { size: 4, color: '#94a3b8', opacity: 0.3 }
-                },
-                {
-                    x: dpOptimal.map(p => p[cols[0]]),
-                    y: dpOptimal.map(p => p[cols[1]]),
-                    z: dpOptimal.map(p => p[cols[2]]),
-                    customdata: optimalIndices.map(i => getHoverText(i)),
-                    hovertemplate: '%{customdata}<extra></extra>',
-                    mode: 'markers', name: 'Pareto Optimal', type: 'scatter3d',
-                    marker: { size: 7, color: '#F97316', symbol: 'circle' }
-                }
-            ];
-
-            Plotly.newPlot('pareto-plot', traces, {
-                title:  `Pareto Front (3D): ${cols.join(', ')}`,
-                scene: {
-                    xaxis: getAxisLayout(cols[0]),
-                    yaxis: getAxisLayout(cols[1]),
-                    zaxis: getAxisLayout(cols[2])
-                },
-                autosize: true, margin: { l: 0, r: 0, t: 80, b: 0 },
-                legend: { orientation: 'h', y: -0.1 }
-            }, { responsive: true });
-        }
-
-        setTimeout(() => Plotly.Plots.resize('pareto-plot'), 150);
+        head.innerHTML = '<tr>' + columns.map(c => `<th>${escapeHtmlAttribute(c)}</th>`).join('') + '</tr>';
+        body.innerHTML = rows.map(row => '<tr>' + row.map(v => `<td>${escapeHtmlAttribute(v)}</td>`).join('') + '</tr>').join('');
+        exportBtn.onclick = () => exportCsvRows([columns, ...rows], 'BO_Pareto_Optimal_Conditions.csv');
+        exportBtn.disabled = false;
+        return;
     }
+
+    titleEl.textContent = 'Pareto Front';
+    const inFront = new Set(paretoIndices);
+    const dominated = completeData.map((_, idx) => idx).filter(idx => !inFront.has(idx));
+    const is3D = axes.length === 3;
+    const axisKeys = is3D ? ['x', 'y', 'z'] : ['x', 'y'];
+    const hover = idx => {
+        const line = col => `${escapeHtmlAttribute(col)}: ${escapeHtmlAttribute(completeData[idx][columns.indexOf(col)])}<br>`;
+        return `<b>Experiment ${experimentIds[idx]}</b><br><br>${objCols.map(line).join('')}<br><i>Conditions:</i><br>${featCols.map(line).join('')}`;
+    };
+    const makeTrace = (indices, optimal) => {
+        const trace = {
+            type: is3D ? 'scatter3d' : 'scatter', mode: 'markers',
+            name: optimal ? 'Pareto Optimal' : 'Dominated',
+            ids: indices.map(idx => String(experimentIds[idx])),
+            customdata: indices.map(hover), hovertemplate: '%{customdata}<extra></extra>',
+            marker: optimal
+                ? { size: is3D ? 7 : 12, color: '#F97316', symbol: 'circle' }
+                : { size: is3D ? 4 : 8, color: '#94a3b8', opacity: is3D ? 0.3 : 0.5 }
+        };
+        if (optimal && !is3D) trace.marker.line = { width: 1, color: '#EA580C' };
+        axes.forEach(({ column, type, target }, i) => {
+            trace[axisKeys[i]] = indices.map(idx => {
+                const value = Number(completeData[idx][column]);
+                return type === 'target' ? Math.abs(value - target) : value;
+            });
+        });
+        return trace;
+    };
+
+    const traces = [makeTrace(dominated, false), makeTrace(paretoIndices, true)];
+    const axisLayout = {};
+    axes.forEach(({ title, type }, i) => {
+        axisLayout[axisKeys[i] + 'axis'] = type === 'maximize' ? { title } : { title, autorange: 'reversed' };
+    });
+    const layout = {
+        title: is3D ? `Pareto Front (3D): ${objCols.join(', ')}` : `Pareto Front: ${objCols.join(' vs ')}`,
+        ...(is3D ? { scene: axisLayout } : axisLayout), autosize: true,
+        margin: is3D ? { l: 0, r: 0, t: 80, b: 0 } : { l: 60, r: 40, t: 80, b: 60 },
+        legend: { orientation: 'h', y: is3D ? -0.1 : -0.2 }
+    };
+    try {
+        await Plotly.newPlot(plot, traces, layout, { responsive: true });
+    } catch (error) {
+        if (renderId === paretoRenderId) {
+            plot.textContent = 'Could not display the Pareto front.';
+            console.warn('Pareto plot failed', error);
+        }
+        return;
+    }
+    if (renderId !== paretoRenderId || !plot.data) return;
+
+    const rawCols = columns.filter(col => featCols.includes(col) || objCols.includes(col));
+    const rawIndices = rawCols.map(col => columns.indexOf(col));
+    const rowsById = new Map(experimentIds.map((id, idx) => [String(id), completeData[idx]]));
+    exportBtn.onclick = () => {
+        const rows = [['Experiment', 'Pareto status', ...axes.map((axis, i) => `${axisKeys[i].toUpperCase()} — ${axis.title}`),
+            ...rawCols.map(col => `Raw: ${col}`)]];
+        for (const trace of plot.data) {
+            if (trace.visible === false || trace.visible === 'legendonly') continue;
+            trace.ids.forEach((id, i) => {
+                const raw = rowsById.get(id);
+                rows.push([id, trace.name, ...axisKeys.map(axis => trace[axis][i]), ...rawIndices.map(col => raw[col])]);
+            });
+        }
+        exportCsvRows(rows, 'BO_Pareto_Front.csv');
+    };
+    exportBtn.disabled = false;
+    setTimeout(() => {
+        if (renderId === paretoRenderId && plot.clientWidth) {
+            // The graph can become hidden during Plotly's own resize delay.
+            try { Promise.resolve(Plotly.Plots.resize(plot)).catch(() => {}); } catch (_) { /* Already hidden. */ }
+        }
+    }, 150);
 }
 
 // Bind to window for inline calls
