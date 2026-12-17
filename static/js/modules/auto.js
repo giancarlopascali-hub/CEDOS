@@ -430,6 +430,9 @@ async function runOptimizer(current) {
         if (result.transfer?.duplicate_filter?.rejected) {
             log(result.transfer.duplicate_filter.message, 'warning');
         }
+        if (result.transfer?.proposal_warning) {
+            log(result.transfer.proposal_warning, 'warning');
+        }
         if (result.transfer?.algorithm_used === 'standard_bo') {
             log('TransBO used its standard BO fallback because no Prior Target was selected.', 'warning');
         }

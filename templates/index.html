@@ -415,13 +415,24 @@
                 <div id="tbo-tweaks-tab" class="tab-content hidden">
                     <div class="tweak-grid">
                         <div class="tweak-item"><label>Batch Size</label><input type="number" id="tbo-batch-size" value="1" min="1" max="50"></div>
-                        <div class="tweak-item">
+                        <div class="tweak-item hidden">
                             <label for="tbo-acq-select">Acquisition</label>
                             <select id="tbo-acq-select">
                                 <option value="EI" selected>EI</option>
                                 <option value="LCB">LCB</option>
                             </select>
                         </div>
+                        <div class="tweak-item hidden">
+                            <label for="tbo-mo-method-select">Multi-objective method</label>
+                            <select id="tbo-mo-method-select" aria-describedby="tbo-mo-method-note">
+                                <option value="auto">Auto (recommended)</option>
+                                <option value="qLogNEHVI">Hypervolume improvement (qLogNEHVI)</option>
+                                <option value="qLogNParEGO">Randomized Pareto scalarization (qLogNParEGO)</option>
+                                <option value="scalarized-qLogEI">Weighted expected improvement (scalarized qLogEI)</option>
+                            </select>
+                            <small id="tbo-mo-method-note" class="text-secondary"></small>
+                        </div>
+                        <p id="tbo-no-objective-note" class="text-secondary">Include an objective to choose an acquisition method.</p>
                         <div class="tweak-item">
                             <label>Kernel Function</label>
                             <select id="tbo-kernel-select">
@@ -430,7 +441,7 @@
                                 <option value="rbf">RBF (Gaussian)</option>
                             </select>
                         </div>
-                        <div class="tweak-item full-width exploration-control control-disabled" aria-disabled="true" style="display: flex; flex-direction: column; opacity: 0.45; transition: opacity 0.2s ease;">
+                        <div class="tweak-item full-width exploration-control control-disabled hidden" aria-disabled="true" style="display: flex; flex-direction: column; opacity: 0.45; transition: opacity 0.2s ease;">
                             <label for="tbo-exploration">Exploration/Exploitation</label>
                             <div style="display: flex; align-items: center; gap: 10px;">
                                 <input type="range" id="tbo-exploration" min="0" max="1" step="0.01" value="0.5" style="flex: 1;" disabled>
@@ -446,6 +457,10 @@
                         </div>
                         <div class="tweak-item">
                             <label><input type="checkbox" id="tbo-avoid-reval-toggle"> No Re-evaluation</label>
+                        </div>
+                        <div class="tweak-item">
+                            <label><input type="checkbox" id="tbo-compute-performance"> Compute predictive cross-validation</label>
+                            <small class="text-secondary">Five-fold validation needs at least five measurements per objective. CEDOS budgets up to one extra minute per run.</small>
                         </div>
                     </div>
                 </div>
@@ -497,6 +512,7 @@
 
                 <!-- Model Performance Container -->
                 <div id="tbo-performance-container" style="margin-top: 2rem;"></div>
+                <div id="tbo-validation-container" style="margin-top: 2rem;"></div>
 
                 <!-- Point Estimator -->
                 <div id="tbo-estimator-card" class="card" style="margin-top: 2rem; background: #ffffff; border: 1px solid var(--border-color);">

@@ -94,7 +94,7 @@ test('Auto TransBO mirrors supported manual transfer settings and retains priors
         name: 'source', col_type: 'categorical', target_value: 'B', prior_weight: 100
     }]);
     assert.deepEqual(adapter.payload.tweaks, {
-        batch_size: 2, kernel: 'matern52', acq_type: 'LCB', exploration: 0.8,
+        batch_size: 2, kernel: 'matern52', acq_type: 'LCB', multi_objective_method: 'auto', exploration: 0.8,
         noiseless: true, avoid_reval: true, max_gp_rows: 300,
         allow_reduced_row_recovery: false,
         constraints: { numerical: [], disallowed: [] }, objective_constraints: []
@@ -117,4 +117,28 @@ test('Auto TransBO mirrors supported manual transfer settings and retains priors
         '#tbo-disallowed-constraints-list tr': []
     });
     assert.throws(() => buildAutoTBOPayload(win, constrained), /cannot enforce feature constraints/);
+});
+
+test('Auto TransBO keeps separate measurements for each selected objective', () => {
+    const win = {
+        currentColumns: ['x', 'source', 'a', 'b'],
+        currentData: [[0, 'A', 1, null], [1, 'A', null, 2]],
+        columnRoles: { x: 'feature', source: 'prior', a: 'objective', b: 'objective' },
+        boFeatureConfigs: { x: { type: 'continuous', range: '0,1', included: true } },
+        objectiveConfigs: {
+            a: { type: 'maximize', importance: 70, included: true },
+            b: { type: 'minimize', importance: 30, included: true }
+        },
+        priorConfigs: { source: { col_type: 'categorical', target_value: 'A' } }
+    };
+    const browser = doc({
+        'tbo-acq-select': input('LCB'),
+        'tbo-mo-method-select': input('scalarized-qLogEI')
+    }, {});
+    const { payload } = buildAutoTBOPayload(win, browser);
+    assert.deepEqual(payload.data, win.currentData);
+    assert.equal(payload.tweaks.multi_objective_method, 'scalarized-qLogEI');
+    assert.equal(payload.tweaks.acq_type, 'EI');
+    win.currentData[1][3] = '';
+    assert.throws(() => buildAutoTBOPayload(win, browser), /No measured rows are available for objective b/);
 });

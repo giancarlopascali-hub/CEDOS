@@ -20,6 +20,7 @@ import {
 } from '../utils.js';
 import { updateAllConstraintsDropdowns } from './constraints.js';
 import { renderObjectiveTrend } from './objective_trend_view.js';
+import { objectiveWeightsAreEqual, recommendedMultiObjectiveMethod } from './bo_workload.js';
 
 /**
  * Safely parses a fetch Response as JSON.
@@ -164,6 +165,7 @@ function clearTBOResultsForNewRun() {
         'tbo-results-legend',
         'tbo-diagnostics-panel',
         'tbo-performance-container',
+        'tbo-validation-container',
         'tbo-estimate-results'
     ].forEach(id => {
         const element = document.getElementById(id);
@@ -553,7 +555,7 @@ export function updateTBOTimeEstimate() {
     const dimensionFactor = 1 + Math.max(0, d - 2) * 0.07;
     const mixedFactor = 1 + categoricalCount * 0.18;
     const kernelFactor = { rbf: 0.9, matern32: 1.0, matern52: 1.08 }[kernel] || 1.0;
-    const acquisitionFactor = acquisition === 'LCB' ? 0.9 : 1.0;
+    const acquisitionFactor = objectiveCount === 1 && acquisition === 'LCB' ? 0.9 : 1.0;
     const batchFactor = 1 + Math.max(0, batchSize - 1) * 0.35;
     const fittingSeconds = 18 * ((fittedRows / 300) ** 3) * modelCount * dimensionFactor * mixedFactor * kernelFactor;
     const acquisitionSeconds = (8 + 2.5 * d * objectiveCount) * acquisitionFactor * batchFactor;
@@ -1059,6 +1061,7 @@ export function renderTBOObjectivesTab() {
                     window.objectiveConfigs[c].importance = parseFloat(el.value) || 0;
                 }
             });
+            updateTBOExplorationControlAvailability();
         });
         row.querySelector('.tbo-obj-inc').addEventListener('change', (e) => {
             cfg.included = e.target.checked;
@@ -1115,20 +1118,46 @@ export function renderTBOTweaksTab() {
 
 export function updateTBOExplorationControlAvailability() {
     const acqSelect = document.getElementById('tbo-acq-select');
+    const methodSelect = document.getElementById('tbo-mo-method-select');
     const slider = document.getElementById('tbo-exploration');
     const number = document.getElementById('tbo-exploration-number');
-    if (!acqSelect || !slider || !number) return;
+    if (!acqSelect || !methodSelect || !slider || !number) return;
 
-    const activeObjectives = document.querySelectorAll('#tbo-objectives-list .tbo-obj-inc:checked').length;
-    const isApplicable = activeObjectives === 1 && acqSelect.value === 'LCB';
+    const included = [...document.querySelectorAll('#tbo-objectives-list .tbo-obj-inc:checked')];
+    const activeObjectives = included.length;
+    const singleObjective = activeObjectives === 1;
+    const multipleObjectives = activeObjectives > 1;
+    const isApplicable = singleObjective && acqSelect.value === 'LCB';
     const section = slider.closest('.exploration-control') || slider.closest('.tweak-item');
+    acqSelect.closest('.tweak-item').classList.toggle('hidden', !singleObjective);
+    methodSelect.closest('.tweak-item').classList.toggle('hidden', !multipleObjectives);
+    section?.classList.toggle('hidden', !singleObjective);
+    document.getElementById('tbo-no-objective-note').classList.toggle('hidden', activeObjectives > 0);
+    if (multipleObjectives) {
+        const weights = included.map(input => Number(input.closest('tr').querySelector('.tbo-obj-importance').value));
+        const parego = methodSelect.querySelector('option[value="qLogNParEGO"]');
+        parego.disabled = !objectiveWeightsAreEqual(weights);
+        parego.title = parego.disabled ? 'NParEGO requires equal objective importance.' : '';
+        if (parego.disabled && methodSelect.value === parego.value) methodSelect.value = 'auto';
+        const recommended = recommendedMultiObjectiveMethod(activeObjectives, weights);
+        const methodNotes = {
+            auto: `Auto recommends ${recommended} for these objectives.`,
+            qLogNEHVI: 'Search for Pareto trade-offs by improving the volume covered by the objectives.',
+            qLogNParEGO: 'Explore Pareto trade-offs using randomized combinations of equally important objectives.',
+            'scalarized-qLogEI': 'Seek one compromise by combining the goals according to their objective importance.'
+        };
+        document.getElementById('tbo-mo-method-note').textContent = methodNotes[methodSelect.value];
+    }
 
-    for (const control of [slider, number]) {
+    for (const [control, enabled] of [
+        [acqSelect, singleObjective], [methodSelect, multipleObjectives],
+        [slider, isApplicable], [number, isApplicable]
+    ]) {
         if (control.dataset.cedosLocked !== undefined) {
             // Restore the current objective/acquisition setting when the campaign unlocks.
-            control.dataset.cedosLocked = isApplicable ? 'enabled' : 'disabled';
+            control.dataset.cedosLocked = enabled ? 'enabled' : 'disabled';
         } else {
-            control.disabled = !isApplicable;
+            control.disabled = !enabled;
         }
     }
     if (section) {
@@ -1136,7 +1165,7 @@ export function updateTBOExplorationControlAvailability() {
         section.setAttribute('aria-disabled', String(slider.disabled));
         section.style.opacity = slider.disabled ? '0.45' : '1';
         if (!isApplicable) {
-            section.title = 'Exploration is available only for single-objective LCB optimization.';
+            section.title = 'Select single-objective LCB to set exploration.';
         } else if (slider.disabled) {
             section.title = 'The optimizer setup is locked during the active run.';
         } else {
@@ -1177,6 +1206,7 @@ export function initTBOButtons() {
     });
     safeAddListener('tbo-estimate-btn', 'click', runTransferBOEstimate);
     safeAddListener('tbo-acq-select', 'change', updateTBOExplorationControlAvailability);
+    safeAddListener('tbo-mo-method-select', 'change', updateTBOExplorationControlAvailability);
     document.addEventListener('cedos:campaign-state', updateTBOExplorationControlAvailability);
     const numericalConstraintButton = document.getElementById('tbo-add-num-constraint-btn');
     if (numericalConstraintButton) {
@@ -1398,7 +1428,8 @@ export async function runTransferBO() {
     const tweaksPayload = {
         batch_size: parseInt(document.getElementById('tbo-batch-size')?.value || '1'),
         kernel: document.getElementById('tbo-kernel-select')?.value || 'matern52',
-        acq_type: document.getElementById('tbo-acq-select')?.value || 'EI',
+        acq_type: objectiveCols.length > 1 ? 'EI' : document.getElementById('tbo-acq-select').value,
+        multi_objective_method: objectiveCols.length > 1 ? document.getElementById('tbo-mo-method-select').value : 'auto',
         exploration: parseFloat(document.getElementById('tbo-exploration')?.value || '0.5'),
         noiseless: document.getElementById('tbo-noiseless-toggle')?.checked || false,
         avoid_reval: document.getElementById('tbo-avoid-reval-toggle').checked,
@@ -1418,7 +1449,8 @@ export async function runTransferBO() {
         objectives: objectivesPayload,
         priors: priorsPayload,
         prior_combine: window.priorCombineRule || 'multiply',
-        tweaks: tweaksPayload
+        tweaks: tweaksPayload,
+        compute_performance: document.getElementById('tbo-compute-performance').checked
     };
     const trainingContext = tboTrainingContextKey({
         features: featuresPayload,
@@ -1458,7 +1490,7 @@ export async function runTransferBO() {
             }
             window.transferDiagnostics = data.transfer || null;
             renderTransferDiagnostics(data.transfer);
-            renderTBOPerformanceTable(data.performance, data.transfer);
+            renderTBOPerformanceTable(data.performance, data.transfer, payload.compute_performance);
             return;
         }
         latestTBOResults = data;
@@ -1470,7 +1502,7 @@ export async function runTransferBO() {
 
         renderTBOResults(data);
         renderTransferDiagnostics(data.transfer);
-        renderTBOPerformanceTable(data.performance, data.transfer);
+        renderTBOPerformanceTable(data.performance, data.transfer, payload.compute_performance);
         renderTBOEstimator();
 
         // Update response surface if active
@@ -1525,18 +1557,13 @@ export function renderTBOResults(data) {
     }
 
     const warningBanner = document.getElementById('tbo-cold-start-banner');
-    if (data.transfer && data.transfer.cold_start_warning) {
-        warningBanner.classList.remove('hidden');
-        warningBanner.innerHTML = `
-            <div style="display: flex; gap: 0.75rem; align-items: center;">
-                <span style="font-size: 1.3rem;">⚠️</span>
-                <div>
-                    <b>Cold-Start Initialization Active:</b> ${data.transfer.warning_message || 'None of the prior rows matched your targets. Suggestions are exploratory Sobol samples.'}
-                </div>
-            </div>
-        `;
-    } else if (warningBanner) {
-        warningBanner.classList.add('hidden');
+    if (warningBanner) {
+        let warning = data.transfer?.proposal_warning || '';
+        if (data.transfer?.cold_start_warning) {
+            warning = data.transfer.warning_message || 'TransBO used exploratory Sobol samples because too few rows met the Prior rules.';
+        }
+        warningBanner.textContent = warning;
+        warningBanner.classList.toggle('hidden', !warning);
     }
 
     const head = document.getElementById('tbo-results-head');
@@ -1774,7 +1801,27 @@ export function renderTransferDiagnostics(transfer) {
     }
 
     const panel = document.getElementById('tbo-diagnostics-panel');
-    if (panel) panel.innerHTML = statsHtml;
+    if (panel) {
+        panel.innerHTML = statsHtml;
+        const acquisitionLabels = {
+            lcb: 'LCB',
+            weighted_ei: 'weighted expected improvement', weighted_noisy_ei: 'weighted noisy expected improvement',
+            noisy_hypervolume: 'noisy expected hypervolume improvement', randomized_parego: 'randomized Pareto scalarization (qLogNParEGO)',
+            ei: 'expected improvement'
+        };
+        const acquisition = acquisitionLabels[transfer.acquisition_method];
+        const proposalLabels = {
+            acquisition: acquisition, sobol_cold_start: 'Sobol sampling for a cold start',
+            sobol_fallback: 'Sobol sampling after acquisition optimization failed'
+        };
+        const method = proposalLabels[transfer.proposal_method];
+        const boPolicy = transfer.standard_bo_diagnostics?.acquisition_policy;
+        if (method || boPolicy?.key) {
+            const description = document.createElement('p');
+            description.textContent = method ? `Candidate selection used ${method}.` : `Standard BO selected ${boPolicy.key}.`;
+            panel.prepend(description);
+        }
+    }
 
     // Render Plotly Bar Chart of combined row weights
     const weightChart = document.getElementById('tbo-weight-chart');
@@ -1818,38 +1865,49 @@ export function renderTransferDiagnostics(transfer) {
 /**
  * Performance metrics table (R2, MSE)
  */
-export function renderTBOPerformanceTable(performance, transfer) {
-    const container = document.getElementById('tbo-performance-container');
+export function renderTBOPerformanceTable(performance, transfer, validationRequested) {
+    const standardBO = transfer?.algorithm_used === 'standard_bo';
+    const fitNote = standardBO ? '' : 'Training-fit statistics are unavailable for this run.';
+    renderTBOMetricTable('tbo-performance-container', standardBO ? null : performance, false, fitNote);
+
+    const validation = standardBO ? performance : transfer?.predictive_validation;
+    const note = transfer?.validation_note || transfer?.standard_bo_diagnostics?.performance_note
+        || (validationRequested ? 'Predictive cross-validation is unavailable for this run.' : 'Predictive cross-validation was not requested.');
+    renderTBOMetricTable('tbo-validation-container', validation, true, note);
+}
+
+function renderTBOMetricTable(containerId, metricsByObjective, validation, emptyNote) {
+    const container = document.getElementById(containerId);
     if (!container) return;
-    const entries = Object.entries(performance || {});
+    const entries = Object.entries(metricsByObjective || {});
+    container.classList.toggle('hidden', !entries.length && !emptyNote);
     if (!entries.length) {
-        container.textContent = transfer?.standard_bo_diagnostics?.performance_note || 'Model fit statistics are unavailable for this run.';
+        container.textContent = emptyNote;
         return;
     }
 
-    const validation = transfer?.algorithm_used === 'standard_bo';
     const description = validation
-        ? 'Standard BO evaluates predictive performance using five-fold cross-validation.'
+        ? 'Validation R² compares predictions for held-out measurements with their observed outcomes.'
         : 'Training-fit R² and MSE summarize how closely the surrogate reproduces the observations used to fit it.';
+    const hasFolds = validation && entries.some(([, metrics]) => Number.isInteger(metrics?.folds));
 
     let html = `
-        <h3 style="margin-bottom: 0.75rem; font-size: 1rem; color: var(--text-primary);">Surrogate Model Fit Quality</h3>
+        <h3 style="margin-bottom: 0.75rem; font-size: 1rem; color: var(--text-primary);">${validation ? 'Predictive Cross-validation' : 'Surrogate Training Fit'}</h3>
         <p style="margin:0 0 0.75rem;font-size:0.82rem;color:var(--text-secondary);background:#f8fafc;border-left:3px solid #7c3aed;padding:8px 12px;">
             ${description}
         </p>
         <div class="table-container">
             <table class="setup-table">
-                <thead><tr><th>Objective</th><th>${validation ? 'Validation R²' : 'Training-fit R²'}</th>${validation ? '' : '<th>Training MSE</th>'}<th>Quality Assessment</th></tr></thead>
+                <thead><tr><th>Objective</th><th>${validation ? 'Validation R²' : 'Training-fit R²'}</th>${validation ? '' : '<th>Training MSE</th>'}${hasFolds ? '<th>Folds</th>' : ''}<th>Quality Assessment</th></tr></thead>
                 <tbody>
     `;
 
     entries.forEach(([obj, metrics]) => {
         const r2 = metrics?.r2;
         let color = 'var(--text-secondary)';
-        let rating = 'Unavailable';
+        let rating = validation ? metrics?.status ?? 'Unavailable' : 'Unavailable';
         if (Number.isFinite(r2)) {
             if (validation) {
-                rating = metrics.status ?? 'Unavailable';
                 color = { Good: '#10b981', Limited: '#f59e0b', Poor: '#ef4444' }[rating] ?? color;
             } else {
                 color = r2 >= 0.7 ? '#10b981' : r2 >= 0.4 ? '#f59e0b' : '#ef4444';
@@ -1863,6 +1921,7 @@ export function renderTBOPerformanceTable(performance, transfer) {
                 <td style="font-weight: 500;">${validation && obj === 'global_success' ? 'Global success' : escapeHtmlAttribute(obj)}</td>
                 <td style="font-weight: 700; color: ${color};">${formatResultNumber(r2, 3)}</td>
                 ${validation ? '' : `<td>${formatResultNumber(metrics?.mse, 4)}</td>`}
+                ${hasFolds ? `<td>${formatResultNumber(metrics?.folds)}</td>` : ''}
                 <td><span style="color: ${color}; font-weight: 600;">${escapeHtmlAttribute(rating)}</span>${detail}</td>
             </tr>
         `;

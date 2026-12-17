@@ -1,4 +1,4 @@
-"""CEDOS public acquisition contract around the unchanged transfer engine."""
+"""CEDOS public acquisition contract for transfer and standard BO."""
 
 from unittest.mock import patch
 
@@ -37,14 +37,15 @@ def test_public_lcb_uses_the_correct_core_branch(has_priors, expected_core_acqui
     with app.test_client() as client, patch(
         'src.api.routes.run_transfer_bo_optimization', return_value=result
     ) as transfer:
-        response = client.post('/transfer_optimize', json=_payload(
-            has_priors, tweaks={'exploration': 0.85, 'avoid_reval': True}
-        ))
+        payload = _payload(has_priors, tweaks={'exploration': 0.85, 'avoid_reval': True})
+        payload['compute_performance'] = True
+        response = client.post('/transfer_optimize', json=payload)
     assert response.status_code == 200, response.get_data(as_text=True)
     tweaks = transfer.call_args.kwargs['tweaks']
     assert tweaks['acq_type'] == expected_core_acquisition
     assert tweaks['exploration'] == 0.85
     assert tweaks['avoid_reval'] is True
+    assert transfer.call_args.kwargs['compute_performance'] is True
 
 
 def test_transfer_skips_pending_and_batch_duplicates_at_current_target():
@@ -58,6 +59,17 @@ def test_transfer_skips_pending_and_batch_duplicates_at_current_target():
     assert response.status_code == 200, response.get_data(as_text=True)
     assert response.json['suggestions'] == [{'x': 1.75}]
     assert response.json['transfer']['duplicate_filter']['rejected'] == 2
+
+
+@pytest.mark.parametrize('endpoint', ['/transfer_optimize', '/transfer_optimize_submit'])
+@pytest.mark.parametrize('has_priors', [False, True])
+def test_multiobjective_lcb_is_rejected_before_running(endpoint, has_priors):
+    payload = _payload(priors=has_priors)
+    payload['objectives'].append({'name': 'z', 'type': 'minimize', 'importance': 50})
+    with app.test_client() as client:
+        response = client.post(endpoint, json=payload)
+    assert response.status_code == 400
+    assert 'LCB requires a single included objective' in response.json['error']
 
 
 @pytest.mark.parametrize('unsupported, message', [

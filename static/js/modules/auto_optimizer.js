@@ -15,7 +15,7 @@ function selectedColumns(win, role, configs) {
     );
 }
 
-function requireTrainingRows(win, featureNames, objectiveNames) {
+function requireTrainingRows(win, featureNames, objectiveNames, allowPartialObjectives = false) {
     if (!Array.isArray(win.currentData) || !win.currentData.length) {
         throw new Error('Load measured experimental data before starting Auto optimization.');
     }
@@ -24,11 +24,17 @@ function requireTrainingRows(win, featureNames, objectiveNames) {
     if (required.some(name => !columns.includes(name))) {
         throw new Error('The selected optimizer setup contains columns missing from the dataset.');
     }
-    const indices = required.map(name => columns.indexOf(name));
-    const complete = win.currentData.filter(row => indices.every(index =>
-        row[index] !== null && row[index] !== undefined && String(row[index]).trim() !== ''
-    ));
-    if (!complete.length) {
+    const present = value => value != null && String(value).trim() !== '';
+    const featureIndices = featureNames.map(name => columns.indexOf(name));
+    const objectiveIndices = objectiveNames.map(name => columns.indexOf(name));
+    const rows = win.currentData.filter(row => featureIndices.every(index => present(row[index])));
+    if (allowPartialObjectives) {
+        for (const [i, index] of objectiveIndices.entries()) {
+            if (!rows.some(row => present(row[index]) && Number.isFinite(Number(row[index])))) {
+                throw new Error(`No measured rows are available for objective ${objectiveNames[i]}.`);
+            }
+        }
+    } else if (!rows.some(row => objectiveIndices.every(index => present(row[index])))) {
         throw new Error('No complete measured rows are available for the selected optimizer.');
     }
 }
@@ -149,7 +155,7 @@ export function buildAutoTBOPayload(win = window, doc = document) {
     const priorNames = (win.currentColumns || []).filter(name => win.columnRoles?.[name] === 'prior');
     if (!featureNames.length) throw new Error('Include at least one feature in the active optimizer setup.');
     if (!objectiveNames.length) throw new Error('Include at least one objective in the active optimizer setup.');
-    requireTrainingRows(win, featureNames, objectiveNames);
+    requireTrainingRows(win, featureNames, objectiveNames, priorNames.length > 0 && objectiveNames.length > 1);
 
     const numerical = collectNumerical(doc, '#tbo-numerical-constraints-list tr');
     const disallowed = collectDisallowed(doc, '#tbo-disallowed-constraints-list tr');
@@ -202,7 +208,8 @@ export function buildAutoTBOPayload(win = window, doc = document) {
     const tweaks = {
         batch_size: parseInt(value(doc, 'tbo-batch-size', '1'), 10),
         kernel: value(doc, 'tbo-kernel-select', 'matern52'),
-        acq_type: value(doc, 'tbo-acq-select', 'EI'),
+        acq_type: objectives.length > 1 ? 'EI' : value(doc, 'tbo-acq-select', 'EI'),
+        multi_objective_method: objectives.length > 1 ? value(doc, 'tbo-mo-method-select', 'auto') : 'auto',
         exploration: parseFloat(value(doc, 'tbo-exploration', '0.5')),
         noiseless: checked(doc, 'tbo-noiseless-toggle'),
         avoid_reval: checked(doc, 'tbo-avoid-reval-toggle'),
@@ -222,7 +229,8 @@ export function buildAutoTBOPayload(win = window, doc = document) {
         payload: {
             data: win.currentData, columns: win.currentColumns,
             features, objectives, priors,
-            prior_combine: win.priorCombineRule || 'multiply', tweaks
+            prior_combine: win.priorCombineRule || 'multiply', tweaks,
+            compute_performance: checked(doc, 'tbo-compute-performance')
         }
     };
 }

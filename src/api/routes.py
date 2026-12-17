@@ -340,7 +340,7 @@ def _with_recovery_metadata(workload, recovery):
 
 
 def _transfer_tweaks_for_attempt(tweaks, row_limit, priors_config=None):
-    """Adapt public transfer options without changing either numerical engine.
+    """Translate the public loss convention to the active engine's acquisition.
 
     The public LCB minimizes a loss L=-U. For a maximize-oriented utility U,
     argmin(μ_L-βσ) equals argmax(μ_U+βσ), the transfer engine's UCB branch.
@@ -440,8 +440,13 @@ def _validated_tweaks(raw_tweaks, features_config, objectives_config=None):
 
 
 def _validated_transfer_optimize_tweaks(raw_tweaks, features_config, objectives_config):
-    """Refuse TransBO options that its fitted GP can silently ignore."""
+    """Verify that the active optimizer can honor the requested controls."""
     tweaks = _validated_tweaks(raw_tweaks, features_config, objectives_config)
+    if len(objectives_config) > 1 and tweaks['acq_type'] == 'LCB':
+        raise ValueError(
+            'LCB requires a single included objective. With multiple objectives, '
+            'select a multi-objective method such as Auto.'
+        )
     constraints = tweaks['constraints']
     if constraints['numerical'] or constraints['disallowed']:
         raise ValueError(
@@ -712,6 +717,7 @@ def _run_transfer_optimize_job(job_id, payload):
         operation_result, recovery = _run_transfer_with_row_recovery(
             lambda row_limit: run_transfer_bo_optimization(
                 df=dataframe,
+                compute_performance=payload.get('compute_performance', False),
                 features_config=payload['features'],
                 objectives_config=payload['objectives'],
                 priors_config=payload['priors'],
@@ -1149,6 +1155,7 @@ def transfer_optimize_submit():
             'priors': priors,
             'prior_combine': prior_combine,
             'tweaks': tweaks,
+            'compute_performance': _as_bool(req_data.get('compute_performance', False)),
         }
         job_id = _queue_idempotent_background_job(
             'transfer-optimization', payload, _run_transfer_optimize_job,
@@ -1276,6 +1283,7 @@ def transfer_optimize():
         operation_result, recovery = _run_transfer_with_row_recovery(
             lambda row_limit: run_transfer_bo_optimization(
                 df=df,
+                compute_performance=_as_bool(req_data.get('compute_performance', False)),
                 features_config=features_config,
                 objectives_config=objectives_config,
                 priors_config=priors_config,

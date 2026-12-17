@@ -28,23 +28,18 @@ from botorch.acquisition import (
     UpperConfidenceBound,
     qExpectedImprovement,
     qUpperConfidenceBound,
+    qLogNoisyExpectedImprovement,
 )
 try:
     from botorch.acquisition import qLogExpectedImprovement
 except ImportError:
     qLogExpectedImprovement = qExpectedImprovement
 
-from botorch.acquisition.multi_objective.monte_carlo import (
-    qNoisyExpectedHypervolumeImprovement,
-    qExpectedHypervolumeImprovement,
-)
-try:
-    from botorch.acquisition.multi_objective.monte_carlo import qLogNoisyExpectedHypervolumeImprovement
-except ImportError:
-    qLogNoisyExpectedHypervolumeImprovement = qNoisyExpectedHypervolumeImprovement
+from botorch.acquisition.multi_objective.logei import qLogNoisyExpectedHypervolumeImprovement
+from botorch.acquisition.multi_objective.parego import qLogNParEGO
 
 from botorch.acquisition.multi_objective.objective import WeightedMCMultiOutputObjective
-from botorch.acquisition.objective import ScalarizedPosteriorTransform
+from botorch.acquisition.objective import LinearMCObjective, ScalarizedPosteriorTransform
 
 from botorch.optim import optimize_acqf, optimize_acqf_discrete
 from botorch.utils.sampling import draw_sobol_samples
@@ -60,10 +55,12 @@ from src.core.feasibility import (
     ProbabilityOfFeasibilityAcquisition,
     candidate_feasibility_report,
 )
+from src.core.bo_policy import load_bo_budget, select_bo_policy
 from src.core.prior_utils import (
     assert_rdkit,
     compute_combined_prior_relevance,
 )
+from src.core.transfer_validation import validate_transfer_predictions
 from src.core.bo import (
     clean_dataframe,
     exploration_to_beta,
@@ -113,6 +110,63 @@ def _remaining_transfer_seconds(deadline_monotonic):
 def transfer_exploration_to_beta(exploration):
     """Map the public 0-1 slider to Transfer BO's UCB beta range."""
     return exploration_to_beta(exploration, max_beta=TRANSFER_BO_MAX_BETA)
+
+
+def _build_transfer_acquisition(model, x, y, weights, policy, budget, exploration, batch_size,
+                                objective_constraints=()):
+    """Choose the score for a fitted model. All columns of y are oriented for maximization."""
+    confidence_bound = policy.key == 'qUCB'
+    # The feasibility wrapper synchronizes pending points. Only the MC
+    # acquisitions implement this BoTorch interface, even for q=1.
+    if y.shape[1] == 1 and batch_size == 1 and not objective_constraints:
+        if confidence_bound:
+            return UpperConfidenceBound(model=model, beta=transfer_exploration_to_beta(exploration)), 'lcb'
+        return ExpectedImprovement(model=model, best_f=y.max()), 'ei'
+
+    sampler = SobolQMCNormalSampler(sample_shape=torch.Size([64 if len(x) <= 400 else 32]))
+    if y.shape[1] == 1:
+        if confidence_bound:
+            return qUpperConfidenceBound(
+                model=model, beta=transfer_exploration_to_beta(exploration), sampler=sampler
+            ), 'lcb'
+        return qLogExpectedImprovement(model=model, best_f=y.max(), sampler=sampler), 'ei'
+
+    if policy.key == 'qLogNParEGO':
+        return qLogNParEGO(
+            model=model, X_baseline=x, sampler=sampler, prune_baseline=True,
+        ), 'randomized_parego'
+
+    importance = weights / weights.sum()
+    measured = y.isfinite()
+    if not measured.any(dim=0).all():
+        raise ValueError('Each included objective needs a finite measurement in the selected training rows.')
+    if policy.key == 'qLogNEHVI':
+        # Each coordinate uses its own measurements, including when objectives were
+        # measured on disjoint rows. A constant column still needs a dominated reference.
+        low = y.masked_fill(~measured, torch.inf).amin(dim=0)
+        high = y.masked_fill(~measured, -torch.inf).amax(dim=0)
+        span = high - low
+        reference_margin = torch.where(span > 0, span, low.abs().clamp_min(1.0))
+        return qLogNoisyExpectedHypervolumeImprovement(
+            model=model, ref_point=(low - 0.1 * reference_margin) * importance, X_baseline=x,
+            objective=WeightedMCMultiOutputObjective(weights=importance),
+            sampler=sampler, prune_baseline=True, alpha=budget.nehvi_alpha,
+        ), 'noisy_hypervolume'
+
+    complete = measured.all(dim=1)
+    if complete.any():
+        # Preserve the measured weighted incumbent and its original utility units.
+        best_f = (y[complete] @ importance).max()
+        return qLogExpectedImprovement(
+            model=model, best_f=best_f, sampler=sampler,
+            posterior_transform=ScalarizedPosteriorTransform(weights=importance),
+        ), 'weighted_ei'
+
+    # No measured weighted score exists. Noisy EI integrates over the joint
+    # posterior at previously tested designs without filling in training outcomes.
+    return qLogNoisyExpectedImprovement(
+        model=model, X_baseline=x, sampler=sampler, objective=LinearMCObjective(importance),
+    ), 'weighted_noisy_ei'
 
 
 def resolve_gp_row_capacity(
@@ -290,6 +344,7 @@ def run_transfer_bo_optimization(
     max_gp_rows=None,
     cancel_event=None,
     deadline_monotonic=None,
+    compute_performance=False,
 ):
     """
     Runs Transfer Learning Bayesian Optimization.
@@ -327,7 +382,7 @@ def run_transfer_bo_optimization(
             compute_device=compute_device,
             cancel_event=cancel_event,
             deadline=deadline_monotonic,
-            compute_performance=True,
+            compute_performance=compute_performance,
         )
         diagnostics = result.diagnostics or {}
         data_handling = diagnostics.get('data_handling') or {}
@@ -380,6 +435,7 @@ def run_transfer_bo_optimization(
         ),
         "rdkit_available": True,
         "prior_combine_rule": prior_combine,
+        "proposal_method": "sobol_cold_start" if is_cold_start else "acquisition",
         "effective_rows": effective_count,
         "eligible_rows": effective_count,
         "total_rows": n_rows,
@@ -501,6 +557,14 @@ def run_transfer_bo_optimization(
     avoid_reval = tweaks.get('avoid_reval', True)
     acq_type = tweaks.get('acq_type', 'EI')
     exploration = validate_exploration(tweaks.get('exploration', 0.5))
+    if len(weights_list) > 1 and acq_type in ('UCB', 'LCB'):
+        raise ValueError('LCB requires one included objective. Select a multi-objective method.')
+    budget = load_bo_budget(is_cuda=device.type == 'cuda')
+    policy = select_bo_policy(
+        len(weights_list), weights_list, 'LCB' if acq_type == 'UCB' else acq_type,
+        budget.nehvi_max_objectives, requested_method=tweaks.get('multi_objective_method', 'auto'),
+    )
+    transfer_diagnostics['acquisition_policy'] = policy.to_dict()
 
     constraints_cfg = tweaks.get('constraints', {})
     num_rules = constraints_cfg.get('numerical', [])
@@ -588,6 +652,8 @@ def run_transfer_bo_optimization(
                 'Cold Start: objective constraints will be evaluated once valid '
                 'prior or experimental objective observations are available.'
             )
+        if compute_performance:
+            transfer_diagnostics['validation_note'] = 'Cross-validation requires a fitted transfer model.'
         return suggestions, {}, transfer_diagnostics, constraint_status
 
     # -------------------------------------------------------------
@@ -672,7 +738,7 @@ def run_transfer_bo_optimization(
         for idx in range(model_y.shape[1]):
             check_control()
             y_slice = model_y[:, idx:idx+1]
-            non_nan_mask = ~torch.isnan(y_slice.squeeze(-1))
+            non_nan_mask = torch.isfinite(y_slice.squeeze(-1))
             tx_i = model_x[non_nan_mask]
             ty_i = y_slice[non_nan_mask]
             tyvar_i = model_yvar[non_nan_mask]
@@ -709,60 +775,6 @@ def run_transfer_bo_optimization(
     # -------------------------------------------------------------
     # 6. Acquisition Function Construction & Optimization
     # -------------------------------------------------------------
-    is_mo = model_y.shape[1] > 1
-    is_uniform = torch.allclose(weights_t, weights_t[0].expand_as(weights_t), atol=1e-2) if is_mo else True
-
-    acq_is_logarithmic = False
-    if is_mo and is_uniform:
-        mc_samples = 64 if model_x.shape[0] <= 400 else 32
-        sampler = SobolQMCNormalSampler(sample_shape=torch.Size([mc_samples]))
-        ref_point = model_y.min(dim=0).values - 0.1 * (model_y.max(dim=0).values - model_y.min(dim=0).values).abs()
-        ref_point = torch.where(torch.isnan(ref_point), torch.zeros_like(ref_point), ref_point).to(OPT_DEVICE)
-        acq_func = qLogNoisyExpectedHypervolumeImprovement(
-            model=model,
-            ref_point=ref_point,
-            X_baseline=model_x.to(OPT_DEVICE),
-            sampler=sampler,
-            prune_baseline=True
-        )
-        acq_is_logarithmic = True
-    elif is_mo and not is_uniform:
-        mc_samples = 64 if model_x.shape[0] <= 400 else 32
-        sampler = SobolQMCNormalSampler(sample_shape=torch.Size([mc_samples]))
-        norm_weights = weights_t / weights_t.sum()
-        scalarized_obj = ScalarizedPosteriorTransform(weights=norm_weights.to(OPT_DEVICE))
-        scalarized_y = (model_y.to(OPT_DEVICE) * norm_weights.to(OPT_DEVICE)).sum(dim=-1)
-        best_f = scalarized_y.max()
-        acq_func = qLogExpectedImprovement(
-            model=model,
-            best_f=best_f,
-            sampler=sampler,
-            posterior_transform=scalarized_obj
-        )
-        acq_is_logarithmic = True
-    else:
-        best_f = model_y.max().to(OPT_DEVICE)
-        if batch_size > 1:
-            mc_samples = 64 if model_x.shape[0] <= 400 else 32
-            sampler = SobolQMCNormalSampler(sample_shape=torch.Size([mc_samples]))
-            if acq_type == 'UCB':
-                acq_func = qUpperConfidenceBound(
-                    model=model,
-                    beta=transfer_exploration_to_beta(exploration),
-                    sampler=sampler,
-                )
-            else:
-                acq_func = qLogExpectedImprovement(model=model, best_f=best_f, sampler=sampler)
-                acq_is_logarithmic = True
-        else:
-            if acq_type == 'UCB':
-                acq_func = UpperConfidenceBound(
-                    model=model,
-                    beta=transfer_exploration_to_beta(exploration),
-                )
-            else:
-                acq_func = ExpectedImprovement(model=model, best_f=best_f)
-
     feasibility_models = {}
     if objective_constraints:
         constrained_names = {c['objective'] for c in objective_constraints}
@@ -811,36 +823,53 @@ def run_transfer_bo_optimization(
             raw_model.eval()
             feasibility_models[objective_name] = raw_model.to(OPT_DEVICE)
 
-        acq_func = ProbabilityOfFeasibilityAcquisition(
-            acq_func,
-            feasibility_models,
-            objective_constraints,
-            logarithmic=acq_is_logarithmic,
-        ).to(OPT_DEVICE)
-
-    # Setup optimization bounds & constraints
     bounds_opt = bounds_t.to(OPT_DEVICE)
-
-    # Generate feasible candidates
     num_restarts = 8 if model_x.shape[0] <= 400 else 5
     raw_samples = 192 if model_x.shape[0] <= 400 else 96
-
-    try:
+    # Match BO's NParEGO batch semantics: draw a fresh scalarization for each
+    # point and condition its acquisition on the already selected pending points.
+    sequential = policy.key == 'qLogNParEGO'
+    q = 1 if sequential else batch_size
+    selected = []
+    for _ in range(batch_size if sequential else 1):
         check_control()
-        candidates_raw, _ = optimize_acqf(
-            acq_function=acq_func,
-            bounds=bounds_opt,
-            q=batch_size,
-            num_restarts=num_restarts,
-            raw_samples=raw_samples,
-            timeout_sec=_remaining_transfer_seconds(deadline_monotonic),
+        acq_func, method = _build_transfer_acquisition(
+            model, model_x.to(OPT_DEVICE), model_y.to(OPT_DEVICE), weights_t.to(OPT_DEVICE),
+            policy, budget, exploration, batch_size, objective_constraints,
         )
-        check_control()
-    except (TransferCalculationCancelled, TransferGPFitTimeout):
-        raise
-    except Exception as e:
-        print(f"Acquisition optimization fallback: {e}")
-        candidates_raw = draw_sobol_samples(bounds=bounds_opt, n=1, q=batch_size).squeeze(0)
+        transfer_diagnostics['acquisition_method'] = method
+        if objective_constraints:
+            acq_func = ProbabilityOfFeasibilityAcquisition(
+                acq_func, feasibility_models, objective_constraints,
+            ).to(OPT_DEVICE)
+        if selected:
+            acq_func.set_X_pending(torch.cat(selected))
+
+        try:
+            points, score = optimize_acqf(
+                acq_function=acq_func, bounds=bounds_opt, q=q, num_restarts=num_restarts,
+                raw_samples=raw_samples, timeout_sec=_remaining_transfer_seconds(deadline_monotonic),
+            )
+            if not points.isfinite().all() or not score.isfinite().all():
+                raise ValueError('The optimized candidate or its acquisition score was nonfinite.')
+            selected.append(points)
+            check_control()
+        except (TransferCalculationCancelled, TransferGPFitTimeout):
+            raise
+        except Exception as e:
+            check_control()
+            print(f"Acquisition optimization fallback: {e}")
+            transfer_diagnostics.update({
+                'proposal_method': 'sobol_fallback',
+                'proposal_warning': (
+                    'The acquisition optimizer could not rank this batch. These proposals '
+                    'are exploratory Sobol samples.'
+                ),
+                'fallback_reason': type(e).__name__,
+            })
+            selected = [draw_sobol_samples(bounds=bounds_opt, n=1, q=batch_size).squeeze(0)]
+            break
+    candidates_raw = torch.cat(selected)
 
     # -------------------------------------------------------------
     # 7. Decode Candidates to Feature Values
@@ -949,6 +978,16 @@ def run_transfer_bo_optimization(
                 f'(best predicted feasibility: {best_probability:.1%}).'
             )
 
+    if compute_performance:
+        objective_names = [objective['name'] for objective in objectives_config]
+        raw_outcomes = df_clean.iloc[model_indices][objective_names].apply(pd.to_numeric, errors='coerce')
+        transfer_diagnostics['predictive_validation'] = validate_transfer_predictions(
+            model_x.to(compute_device),
+            torch.as_tensor(raw_outcomes.to_numpy(dtype=float), dtype=model_y.dtype, device=compute_device),
+            model_yvar.to(compute_device),
+            objectives_config, build_single_model, budget, cancel_event,
+            lambda: _transfer_control_check(cancel_event), deadline_monotonic,
+        )
     return suggestions, performance, transfer_diagnostics, constraint_status
 
 

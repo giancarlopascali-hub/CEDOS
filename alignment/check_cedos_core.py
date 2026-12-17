@@ -1,4 +1,4 @@
-"""Verify that the CEDOS numerical engines still match their source snapshot.
+"""Verify the pinned shared sources and the CEDOS-specific TransBO engine.
 
 Line endings are normalized because Windows Git checkouts may use CRLF.
 """

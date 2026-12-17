@@ -9,7 +9,7 @@
 - DoE, BO and SA appear initially. The TransBO toggle replaces BO as the active optimizer; the Auto toggle reveals Auto. Turning TransBO off converts P columns to F with BO/SA feature settings; turning it back on restores untouched Prior roles and targets. The main dataset is shared with SA.
 - Setup CSV download/import for DoE, BO, TransBO Features & Objectives, and SA. The browser previews cross-module changes, protects Prior Targets, checks revision/campaign state and does not edit experimental rows on import.
 - Auto starts from DoE or from the active BO/TransBO optimizer. Its proposal and result flow uses campaign, proposal and row IDs, a folder IMEX companion, measured-result stopping, cancellation and reload recovery action.
-- TransBO keeps its source transfer-learning engine. CEDOS shows the no-Prior standard-BO fallback and exhausted state, while blocking settings that the current TransBO GP path cannot enforce reliably.
+- TransBO fits objectives on their measured rows and supports weighted improvement and hypervolume improvement for partially measured history. Diagnostics distinguish model-ranked suggestions, initial exploration and fallback sampling.
 - The Quick Guide covers the CEDOS TransBO toggle and workflow. Auto-only navigation and guide controls are visible only when Auto is enabled.
 - BO and TransBO show EI/LCB acquisition. BO contour and 3D surface plots clear their completed progress wheel and keep their controls visible.
 
@@ -20,7 +20,7 @@
 | Full Python suite | 320 passed on rerun; one Windows worker startup timeout on the first run did not reproduce |
 | Auto JavaScript contract tests | 6 passed |
 | CEDOS shell state test | Passed |
-| Source-content alignment | 9 numerical/parser files match committed source after line-ending normalization |
+| Source-content alignment | Eight shared files and the CEDOS-specific TransBO engine have pinned normalized hashes |
 | Manual browser DoE → BO → SA | Four DoE suggestions; measured values committed into shared dataset; BO handoff and SA view passed |
 | Real manual BO | Background job returned a suggestion without browser errors |
 | Real manual TransBO | GP job returned a suggestion using 3 eligible Prior rows from a 6-row dataset, without browser errors |
