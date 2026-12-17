@@ -70,11 +70,10 @@ jobs:
           VERIFY_ONLY: ${{ inputs.verify_access_only || false }}
         run: |
           set -euo pipefail
-          HF_TOKEN=$("$RUNNER_TEMP/cedos-hub/bin/hf" auth token)
+          HF_TOKEN=$("$RUNNER_TEMP/cedos-hub/bin/python" -c 'from huggingface_hub import get_token; print(get_token() or "")')
           test -n "$HF_TOKEN"
           printf '::add-mask::%s\n' "$HF_TOKEN"
           export HF_TOKEN
-          "$RUNNER_TEMP/cedos-hub/bin/python" -c 'from huggingface_hub import HfApi; HfApi().auth_check("realgcp/CEDOS", repo_type="space", write=True)'
           GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/spaces/realgcp/CEDOS hf_repo
           cat > "$RUNNER_TEMP/cedos-hf-askpass.sh" <<'EOF'
           #!/bin/sh
@@ -86,8 +85,8 @@ jobs:
           chmod 700 "$RUNNER_TEMP/cedos-hf-askpass.sh"
           export GIT_ASKPASS="$RUNNER_TEMP/cedos-hf-askpass.sh"
           export GIT_TERMINAL_PROMPT=0
+          git -C hf_repo push --dry-run --no-verify origin HEAD:main
           if [[ "$VERIFY_ONLY" == "true" ]]; then
-            git -C hf_repo push --dry-run --no-verify origin HEAD:main
             echo "Verified CEDOS Space write access with a short-lived credential."
             exit 0
           fi
