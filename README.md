@@ -53,7 +53,9 @@ DoE, BO and SA appear initially. The TransBO toggle reveals TransBO and hides BO
 
 Each of DoE, BO, TransBO Features & Objectives, and SA can download and upload a **Setup CSV**. This file stores feature/objective settings and applicable constraints. It does not contain experimental dataset rows, measured results, TransBO Prior Targets, or optimizer tuning controls. Upload shows a preview and asks you to apply it. Cross-module conversions and retained settings are shown there. Dataset CSV and measured-results CSV are separate workflows.
 
-BO and TransBO offer EI or LCB acquisition. TransBO keeps the source transfer-learning calculation; CEDOS translates its public LCB choice to the equivalent internal confidence bound on maximize-oriented utility. Its fitted GP path does not enforce numerical feature constraints or historical duplicate filtering. CEDOS disables those controls and rejects such TransBO requests instead of silently ignoring a rule. Standard BO supports both controls. A TransBO run with no Prior Target uses the source standard-BO fallback and says so in diagnostics. The app also reports an exhausted search instead of displaying an empty suggestion table.
+BO and TransBO offer EI or LCB acquisition. For single-objective LCB, the exploration slider controls how much uncertainty contributes to the next suggestion. Minimizing the lower confidence bound on loss is equivalent to maximizing the upper confidence bound on the optimizer's internal utility.
+
+In manual and Auto TransBO, **No Re-evaluation** checks the included Features against all dataset rows at the exact current Prior Targets, including pending measurements. It also removes repeats within a proposed batch. A batch can therefore be smaller than requested. If every proposal repeats an experiment, CEDOS reports that and Auto stops before dispatch. With no Prior Target, TransBO uses standard BO and its duplicate handling. Use standard BO for numerical Feature constraints.
 
 ## Auto workflow with the local folder exchange
 

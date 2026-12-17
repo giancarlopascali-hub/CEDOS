@@ -40,6 +40,8 @@ from src.api.bo_worker import (
     BOProcessTimeout,
     run_bo_in_subprocess,
 )
+from src.api.transfer_duplicates import filter_transfer_duplicates
+from src.api.transfer_performance import normalize_transfer_performance
 from src.core.sa import run_sa, estimate_sa, AnalysisCancelled
 from src.core.constraints import (
     validate_feature_constraints,
@@ -446,12 +448,7 @@ def _validated_transfer_optimize_tweaks(raw_tweaks, features_config, objectives_
             'TransBO cannot enforce feature constraints throughout its fitted GP '
             'suggestion path. Remove them or use standard BO.'
         )
-    if _as_bool(tweaks.get('avoid_reval', False)):
-        raise ValueError(
-            'TransBO cannot guarantee duplicate avoidance in its fitted GP '
-            'suggestion path. Disable No Re-evaluation or use standard BO.'
-        )
-    tweaks['avoid_reval'] = False
+    tweaks['avoid_reval'] = _as_bool(tweaks.get('avoid_reval', False))
     return tweaks
 
 
@@ -741,12 +738,14 @@ def _run_transfer_optimize_job(job_id, payload):
                 payload['tweaks'],
             ),
         )
-        suggestions, performance, transfer, constraint_status = operation_result
+        suggestions, performance, transfer, constraint_status = filter_transfer_duplicates(
+            operation_result, dataframe, payload['features'], payload['priors'], payload['tweaks']
+        )
         transfer = _with_recovery_metadata(transfer, recovery)
         if cancel_event.is_set():
             raise AnalysisCancelled('Transfer optimization cancelled by user.')
         result = {
-            'performance': performance,
+            'performance': normalize_transfer_performance(performance),
             'transfer': transfer,
             'constraint_status': constraint_status,
         }
@@ -1297,8 +1296,11 @@ def transfer_optimize():
                 tweaks,
             ),
         )
-        suggestions, performance_results, transfer_diag, constraint_status = operation_result
+        suggestions, performance_results, transfer_diag, constraint_status = filter_transfer_duplicates(
+            operation_result, df, features_config, priors_config, tweaks
+        )
         transfer_diag = _with_recovery_metadata(transfer_diag, recovery)
+        performance_results = normalize_transfer_performance(performance_results)
 
         if suggestions is None:
             return jsonify(clean_json_data({

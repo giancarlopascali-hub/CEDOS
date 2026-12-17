@@ -56,10 +56,10 @@ class StatisticalAnalysisCancellationTests(unittest.TestCase):
             'features': [{'name': 'X', 'type': 'continuous', 'range': '[0, 1]'}],
             'objectives': [{'name': 'Y', 'type': 'maximize', 'importance': 100}],
             'priors': [{'name': 'Prior', 'col_type': 'categorical', 'target_value': 'A'}],
-            'tweaks': {'max_gp_rows': 100},
+            'tweaks': {'max_gp_rows': 100, 'avoid_reval': True},
         }
         mocked = (
-            [{'X': 0.5}],
+            [{'X': 0.0}, {'X': 0.5}],
             {'Y': {'r2': 0.8, 'mse': 0.1}},
             {'model_rows_used': 2},
             {'constrained': False},
@@ -74,7 +74,8 @@ class StatisticalAnalysisCancellationTests(unittest.TestCase):
                 status_response = client.get(f'/job_status/{job_id}')
                 status = status_response.get_json()
                 if status['status'] == 'completed':
-                    self.assertEqual(status['result']['suggestions'][0]['X'], 0.5)
+                    self.assertEqual(status['result']['suggestions'], [{'X': 0.5}])
+                    self.assertEqual(status['result']['transfer']['duplicate_filter']['rejected'], 1)
                     break
                 time.sleep(0.01)
             else:

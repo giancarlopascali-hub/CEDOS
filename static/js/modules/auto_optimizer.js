@@ -205,15 +205,13 @@ export function buildAutoTBOPayload(win = window, doc = document) {
         acq_type: value(doc, 'tbo-acq-select', 'EI'),
         exploration: parseFloat(value(doc, 'tbo-exploration', '0.5')),
         noiseless: checked(doc, 'tbo-noiseless-toggle'),
-        avoid_reval: false,
+        avoid_reval: checked(doc, 'tbo-avoid-reval-toggle'),
         max_gp_rows: parseInt(value(doc, 'tbo-prior-cap-slider', '3'), 10),
         allow_reduced_row_recovery: checked(doc, 'tbo-reduced-row-recovery-toggle'),
         constraints: { numerical: [], disallowed: [] },
         objective_constraints: objectiveConstraints
     };
-    const warnings = [
-        'TransBO Avoid Re-evaluation is unavailable in CEDOS until the fitted transfer GP path enforces it.'
-    ];
+    const warnings = [];
     if (!priors.length) warnings.push(
         'No Prior Target is configured. TransBO will use its standard BO fallback and may cap training rows.'
     );

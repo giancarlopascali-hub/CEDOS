@@ -499,8 +499,6 @@ window.toggleColumnRole = (colName) => {
     activeObjs.forEach(col => {
         if (!window.objectiveConfigs[col]) {
             window.objectiveConfigs[col] = { name: col, type: 'maximize', target: '', importance: 0, included: true };
-        } else {
-            window.objectiveConfigs[col].included = true;
         }
     });
     Object.keys(window.objectiveConfigs).forEach(col => {

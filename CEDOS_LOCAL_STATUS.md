@@ -40,7 +40,7 @@ The browser Auto tests mock the optimizer job responses to focus on orchestratio
 
 - Auto bridge state is in memory in one process. A server restart clears the campaign; the Auto panel can release an interrupted proposal after a browser reload, but a server restart requires a fresh campaign.
 - The CEDOS IMEX companion supports folder exchange. Serial, network and USB hardware receive modes are not implemented here. The older AutoEDOS companion uses a different proposal/result protocol.
-- TransBO numerical feature constraints and fitted-GP duplicate avoidance are disabled because the source engine cannot enforce them throughout that path. Objective constraints remain supported.
+- Manual and Auto TransBO support No Re-evaluation at the current Prior Targets. With no Prior Target they use standard BO's duplicate handling. TransBO supports objective constraints. Numerical feature constraints require standard BO.
 - Hosted Auto requires the owner exchange token in the browser tab and local IMEX companion; the token is stored privately in `.local/cedos_auto_token.txt` on this computer. An active hosted campaign is lost if the Space restarts.
 - Standalone executable packaging is pending.
 

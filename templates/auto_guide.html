@@ -53,7 +53,7 @@
 
     <h2>Local test limits</h2>
     <p>The CEDOS folder exchange supports files only. The previous AutoEDOS IMEX desktop program uses an older protocol; serial, network and USB hardware receive paths are outside this local build. A CEDOS server restart clears its in-memory Auto campaign, so start a new campaign after restart. Save your dataset CSV before closing the browser.</p>
-    <p class="note warning">TransBO's source optimizer cannot enforce numerical feature constraints throughout its fitted GP path or filter historical duplicates there. CEDOS blocks those unsupported constraint settings and disables the duplicate toggle.</p>
+    <p class="note">Auto uses the exploration and <b>No Re-evaluation</b> settings from TransBO Tweaks. With No Re-evaluation enabled, Auto sends only distinct proposals for the current Prior Targets and stops before dispatch if every proposal is a repeat. Each cycle includes newly added dataset rows in the check. Numerical feature constraints require standard BO.</p>
 
     <p><a href="/" class="btn secondary small">Back to CEDOS</a></p>
 </main>

@@ -37,16 +37,33 @@ def test_public_lcb_uses_the_correct_core_branch(has_priors, expected_core_acqui
     with app.test_client() as client, patch(
         'src.api.routes.run_transfer_bo_optimization', return_value=result
     ) as transfer:
-        response = client.post('/transfer_optimize', json=_payload(has_priors))
+        response = client.post('/transfer_optimize', json=_payload(
+            has_priors, tweaks={'exploration': 0.85, 'avoid_reval': True}
+        ))
     assert response.status_code == 200, response.get_data(as_text=True)
-    assert transfer.call_args.kwargs['tweaks']['acq_type'] == expected_core_acquisition
+    tweaks = transfer.call_args.kwargs['tweaks']
+    assert tweaks['acq_type'] == expected_core_acquisition
+    assert tweaks['exploration'] == 0.85
+    assert tweaks['avoid_reval'] is True
+
+
+def test_transfer_skips_pending_and_batch_duplicates_at_current_target():
+    payload = _payload(tweaks={'avoid_reval': True, 'batch_size': 3})
+    payload['data'] += [[1.25, 'A', None], [1.75, 'B', 4.0]]
+    proposals = [{'x': 1.25}, {'x': 1.75}, {'x': 1.75}]
+    with app.test_client() as client, patch(
+        'src.api.routes.run_transfer_bo_optimization', return_value=(proposals, {}, {}, {})
+    ):
+        response = client.post('/transfer_optimize', json=payload)
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert response.json['suggestions'] == [{'x': 1.75}]
+    assert response.json['transfer']['duplicate_filter']['rejected'] == 2
 
 
 @pytest.mark.parametrize('unsupported, message', [
     ({'constraints': {'numerical': ['x <= 1']}}, 'feature constraints'),
     ({'constraints': {'disallowed': [[{'feature': 'x', 'value': '0'}]]}},
      'feature constraints'),
-    ({'avoid_reval': True}, 'duplicate avoidance'),
 ])
 def test_transfer_rejects_unsupported_settings_before_queuing(unsupported, message):
     with app.test_client() as client:

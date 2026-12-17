@@ -416,7 +416,7 @@
                     <div class="tweak-grid">
                         <div class="tweak-item"><label>Batch Size</label><input type="number" id="tbo-batch-size" value="1" min="1" max="50"></div>
                         <div class="tweak-item">
-                            <label>Acquisition</label>
+                            <label for="tbo-acq-select">Acquisition</label>
                             <select id="tbo-acq-select">
                                 <option value="EI" selected>EI</option>
                                 <option value="LCB">LCB</option>
@@ -431,10 +431,10 @@
                             </select>
                         </div>
                         <div class="tweak-item full-width exploration-control control-disabled" aria-disabled="true" style="display: flex; flex-direction: column; opacity: 0.45; transition: opacity 0.2s ease;">
-                            <label>Exploration/Exploitation</label>
+                            <label for="tbo-exploration">Exploration/Exploitation</label>
                             <div style="display: flex; align-items: center; gap: 10px;">
                                 <input type="range" id="tbo-exploration" min="0" max="1" step="0.01" value="0.5" style="flex: 1;" disabled>
-                                <input type="number" id="tbo-exploration-number" min="0" max="1" step="0.01" value="0.5" style="width: 80px;" disabled>
+                                <input type="number" id="tbo-exploration-number" aria-label="Exploration value" min="0" max="1" step="0.01" value="0.5" style="width: 80px;" disabled>
                             </div>
                             <div style="display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px; padding-right: 90px;">
                                 <span>Exploitation (0)</span>
@@ -445,7 +445,7 @@
                             <label><input type="checkbox" id="tbo-noiseless-toggle"> Noiseless</label>
                         </div>
                         <div class="tweak-item">
-                            <label><input type="checkbox" id="tbo-avoid-reval-toggle" checked> No Re-evaluation</label>
+                            <label><input type="checkbox" id="tbo-avoid-reval-toggle"> No Re-evaluation</label>
                         </div>
                     </div>
                 </div>
@@ -467,6 +467,7 @@
                 </div>
 
                 <div id="tbo-cold-start-banner" class="cold-start-banner hidden"></div>
+                <div id="tbo-duplicate-warning" class="cold-start-banner hidden" role="status"></div>
 
                 <!-- Legend: populated by renderTBOResults() -->
                 <div id="tbo-results-legend" style="font-size: 0.82rem; color: #64748b; margin-bottom: 0.75rem; display: flex; flex-wrap: wrap; gap: 0.5rem;"></div>

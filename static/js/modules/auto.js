@@ -427,6 +427,9 @@ async function runOptimizer(current) {
         }
         const diagnostics = result.constraint_status;
         if (diagnostics?.message) log(diagnostics.message, 'warning');
+        if (result.transfer?.duplicate_filter?.rejected) {
+            log(result.transfer.duplicate_filter.message, 'warning');
+        }
         if (result.transfer?.algorithm_used === 'standard_bo') {
             log('TransBO used its standard BO fallback because no Prior Target was selected.', 'warning');
         }

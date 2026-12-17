@@ -171,6 +171,7 @@ function clearTBOResultsForNewRun() {
     });
     document.getElementById('tbo-diagnostics-section')?.classList.add('hidden');
     document.getElementById('tbo-cold-start-banner')?.classList.add('hidden');
+    document.getElementById('tbo-duplicate-warning')?.classList.add('hidden');
     document.getElementById('tbo-feasibility-warning')?.remove();
     document.getElementById('tbo-exhaustion-banner')?.remove();
     const commitButton = document.getElementById('tbo-commit-suggestions-btn');
@@ -206,7 +207,6 @@ export function renderTBOSetup() {
     renderTBOPriorsTab();
     renderTBOObjectivesTab();
     renderTBOTweaksTab();
-    updateTBOExplorationControlAvailability();
     renderTBOEstimator();
     initTBOPriorCapSlider();
     initTBOTabs();
@@ -1003,6 +1003,7 @@ export function renderTBOObjectivesTab() {
                     No objective columns selected. Toggle columns to 'O' in the table above.
                 </td>
             </tr>`;
+        updateTBOExplorationControlAvailability();
         return;
     }
 
@@ -1102,6 +1103,7 @@ export function renderTBOObjectivesTab() {
         }
     );
     window.refreshObjectiveConstraintRows?.('tbo');
+    updateTBOExplorationControlAvailability();
 }
 
 /**
@@ -1117,22 +1119,29 @@ export function updateTBOExplorationControlAvailability() {
     const number = document.getElementById('tbo-exploration-number');
     if (!acqSelect || !slider || !number) return;
 
-    const activeObjectives = (window.currentColumns || []).filter(col =>
-        window.columnRoles?.[col] === 'objective'
-        && window.objectiveConfigs?.[col]?.included !== false
-    ).length;
+    const activeObjectives = document.querySelectorAll('#tbo-objectives-list .tbo-obj-inc:checked').length;
     const isApplicable = activeObjectives === 1 && acqSelect.value === 'LCB';
     const section = slider.closest('.exploration-control') || slider.closest('.tweak-item');
 
-    slider.disabled = !isApplicable;
-    number.disabled = !isApplicable;
-    section?.classList.toggle('control-disabled', !isApplicable);
-    section?.setAttribute('aria-disabled', String(!isApplicable));
+    for (const control of [slider, number]) {
+        if (control.dataset.cedosLocked !== undefined) {
+            // Restore the current objective/acquisition setting when the campaign unlocks.
+            control.dataset.cedosLocked = isApplicable ? 'enabled' : 'disabled';
+        } else {
+            control.disabled = !isApplicable;
+        }
+    }
     if (section) {
-        section.style.opacity = isApplicable ? '1' : '0.45';
-        section.title = isApplicable
-            ? ''
-            : 'Exploration is available only for single-objective LCB optimization.';
+        section.classList.toggle('control-disabled', slider.disabled);
+        section.setAttribute('aria-disabled', String(slider.disabled));
+        section.style.opacity = slider.disabled ? '0.45' : '1';
+        if (!isApplicable) {
+            section.title = 'Exploration is available only for single-objective LCB optimization.';
+        } else if (slider.disabled) {
+            section.title = 'The optimizer setup is locked during the active run.';
+        } else {
+            section.title = 'LCB minimizes a lower bound on loss. Higher exploration gives more weight to predictive uncertainty.';
+        }
     }
 }
 
@@ -1168,16 +1177,11 @@ export function initTBOButtons() {
     });
     safeAddListener('tbo-estimate-btn', 'click', runTransferBOEstimate);
     safeAddListener('tbo-acq-select', 'change', updateTBOExplorationControlAvailability);
+    document.addEventListener('cedos:campaign-state', updateTBOExplorationControlAvailability);
     const numericalConstraintButton = document.getElementById('tbo-add-num-constraint-btn');
     if (numericalConstraintButton) {
         numericalConstraintButton.disabled = true;
         numericalConstraintButton.title = 'The current TransBO engine cannot enforce feature constraints for fitted GP suggestions.';
-    }
-    const avoidReevaluationToggle = document.getElementById('tbo-avoid-reval-toggle');
-    if (avoidReevaluationToggle) {
-        avoidReevaluationToggle.checked = false;
-        avoidReevaluationToggle.disabled = true;
-        avoidReevaluationToggle.title = 'The current TransBO engine does not filter historical duplicates in the fitted GP path.';
     }
     safeAddListener('tbo-commit-suggestions-btn', 'click', (e) => {
         const commitBtn = document.getElementById('tbo-commit-suggestions-btn');
@@ -1250,6 +1254,7 @@ export function initTBOButtons() {
     if (tboSlider && tboNumber) {
         tboSlider.addEventListener('input', (e) => tboNumber.value = e.target.value);
         tboNumber.addEventListener('input', (e) => tboSlider.value = e.target.value);
+        tboNumber.addEventListener('change', () => { tboNumber.value = tboSlider.value; });
     }
 }
 
@@ -1396,7 +1401,7 @@ export async function runTransferBO() {
         acq_type: document.getElementById('tbo-acq-select')?.value || 'EI',
         exploration: parseFloat(document.getElementById('tbo-exploration')?.value || '0.5'),
         noiseless: document.getElementById('tbo-noiseless-toggle')?.checked || false,
-        avoid_reval: false,
+        avoid_reval: document.getElementById('tbo-avoid-reval-toggle').checked,
         max_gp_rows: parseInt(document.getElementById('tbo-prior-cap-slider')?.value || '3'),
         allow_reduced_row_recovery: document.getElementById('tbo-reduced-row-recovery-toggle')?.checked || false,
         constraints: {
@@ -1453,7 +1458,7 @@ export async function runTransferBO() {
             }
             window.transferDiagnostics = data.transfer || null;
             renderTransferDiagnostics(data.transfer);
-            renderTBOPerformanceTable(data.performance);
+            renderTBOPerformanceTable(data.performance, data.transfer);
             return;
         }
         latestTBOResults = data;
@@ -1465,7 +1470,7 @@ export async function runTransferBO() {
 
         renderTBOResults(data);
         renderTransferDiagnostics(data.transfer);
-        renderTBOPerformanceTable(data.performance);
+        renderTBOPerformanceTable(data.performance, data.transfer);
         renderTBOEstimator();
 
         // Update response surface if active
@@ -1501,6 +1506,11 @@ export function renderTBOResults(data) {
     if (!section) return;
 
     section.classList.remove('hidden');
+
+    const duplicateWarning = document.getElementById('tbo-duplicate-warning');
+    const duplicateFilter = data.transfer?.duplicate_filter;
+    duplicateWarning.textContent = duplicateFilter?.rejected > 0 ? duplicateFilter.message : '';
+    duplicateWarning.classList.toggle('hidden', !duplicateWarning.textContent);
 
     document.getElementById('tbo-feasibility-warning')?.remove();
     if (data.constraint_status && (
@@ -1563,7 +1573,7 @@ export function renderTBOResults(data) {
                     <td contenteditable="true" class="tbo-obj-cell editable-cell" style="background:#f0fdf4; border: 1px dashed #22c55e; padding: 6px 10px; min-width: 80px;" data-col="${c}"></td>
                 `).join('')}
                 ${priorCols.map(c => `
-                    <td contenteditable="true" class="tbo-prior-cell editable-cell" style="background:#fdf4ff; border: 1px dashed #d946ef; padding: 6px 10px; color: #581c87;">${window.priorConfigs[c]?.target_value || ''}</td>
+                    <td contenteditable="true" class="tbo-prior-cell editable-cell" style="background:#fdf4ff; border: 1px dashed #d946ef; padding: 6px 10px; color: #581c87;">${window.priorConfigs[c]?.target_value ?? ''}</td>
                 `).join('')}
                 ${otherCols.map(() => `
                     <td contenteditable="true" class="tbo-other-cell editable-cell" style="background:#f8fafc; border: 1px dashed #cbd5e1; padding: 6px 10px; color: #64748b;">—</td>
@@ -1662,9 +1672,22 @@ function exportTBOSuggestions() {
 
 
 
-/**
- * Renders Transfer Diagnostics & Plotly Weight Bar Chart
- */
+function formatResultNumber(value, digits, suffix = '') {
+    if (!Number.isFinite(value)) return 'Unavailable';
+    return (digits === undefined ? String(value) : value.toFixed(digits)) + suffix;
+}
+
+function formatPriorAcceptanceRule(stats) {
+    if (stats?.col_type === 'numerical' && Number.isFinite(stats.tolerance)) {
+        return `± ${formatPriorNumber(stats.tolerance)}`;
+    }
+    if (isSimilarityPriorType(stats?.col_type) && Number.isFinite(stats.min_similarity)) {
+        return `≥ ${Math.round(stats.min_similarity * 100)}%`;
+    }
+    return stats?.col_type === 'categorical' ? 'Exact match' : 'Unavailable';
+}
+
+/** Renders transfer diagnostics and the per-row relevance chart. */
 export function renderTransferDiagnostics(transfer) {
     const section = document.getElementById('tbo-diagnostics-section');
     if (!section || !transfer) return;
@@ -1673,7 +1696,9 @@ export function renderTransferDiagnostics(transfer) {
 
     const algoName = transfer.algorithm_used === 'fixed_noise_gp' ? 'Heteroscedastic Fixed-Noise GP' :
                      transfer.algorithm_used === 'multitask_gp' ? 'Multi-Task GP' :
-                     transfer.algorithm_used === 'standard_bo' ? 'Standard BO (no Prior Targets)' : 'Cold-Start Sobol';
+                     transfer.algorithm_used === 'standard_bo' ? 'Standard BO (no Prior Targets)' :
+                     transfer.algorithm_used === 'cold_start_sobol' ? 'Cold-Start Sobol' : 'Unavailable';
+    const fittedRows = transfer.algorithm_used === 'cold_start_sobol' ? 0 : transfer.model_rows_used;
 
     let statsHtml = `
         <div style="display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem;">
@@ -1683,12 +1708,12 @@ export function renderTransferDiagnostics(transfer) {
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.75rem 1.25rem; border-radius: 10px; flex: 1; min-width: 160px;">
                 <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">Eligible Prior Rows</span>
-                <b style="color: var(--text-primary); font-size: 1rem;">${transfer.effective_rows ?? 0} / ${transfer.total_rows ?? 0}</b>
+                <b style="color: var(--text-primary); font-size: 1rem;">${formatResultNumber(transfer.effective_rows ?? transfer.eligible_rows)} / ${formatResultNumber(transfer.total_rows ?? transfer.standard_bo_diagnostics?.rows_received)}</b>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.75rem 1.25rem; border-radius: 10px; flex: 1; min-width: 180px;">
                 <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">Rows Used for Exact GP</span>
-                <b style="color: #7c3aed; font-size: 1rem;">${transfer.model_rows_used ?? transfer.total_rows ?? 0}</b>
-                <span style="font-size:0.75rem;color:#64748b;display:block;">Requested max: ${transfer.requested_gp_rows ?? 'N/A'}${transfer.eligible_rows !== undefined ? ` · ${transfer.eligible_rows} satisfy the Prior rules` : ''}</span>
+                <b style="color: #7c3aed; font-size: 1rem;">${formatResultNumber(fittedRows)}</b>
+                <span style="font-size:0.75rem;color:#64748b;display:block;">Requested max: ${formatResultNumber(transfer.requested_gp_rows)}${Number.isFinite(transfer.eligible_rows) ? ` · ${transfer.eligible_rows} satisfy the Prior rules` : ''}</span>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.75rem 1.25rem; border-radius: 10px; flex: 1; min-width: 140px;">
                 <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">RDKit Fingerprints</span>
@@ -1713,6 +1738,7 @@ export function renderTransferDiagnostics(transfer) {
     if (transfer.weight_stats && Object.keys(transfer.weight_stats).length > 0) {
         statsHtml += `
             <h4 style="margin-bottom: 0.75rem; color: var(--text-primary); font-size: 0.95rem;">Prior Columns Alignment Summary</h4>
+            <p class="text-secondary">Each column’s mean includes all valid rows. The chart shows each row’s combined prior relevance before the training-row cap is applied.</p>
             <div class="table-container" style="margin-bottom: 1.5rem;">
                 <table class="setup-table">
                     <thead>
@@ -1731,13 +1757,13 @@ export function renderTransferDiagnostics(transfer) {
                         ${Object.entries(transfer.weight_stats).map(([col, s]) => `
                             <tr>
                                 <td style="font-weight: 600;">${col}</td>
-                                <td style="font-size: 0.8rem; color: #64748b;">${s.col_type === 'amino_acid_sequence' ? 'Amino acid sequence' : s.col_type === 'nucleotide_sequence' ? 'Nucleotide sequence' : s.col_type.toUpperCase()}</td>
-                                <td style="font-family: monospace; font-size: 0.85rem;">${s.target_value}</td>
-                                <td>${s.col_type === 'numerical' ? `± ${formatPriorNumber(Number(s.tolerance))}` : (isSimilarityPriorType(s.col_type) ? `≥ ${Math.round(Number(s.min_similarity) * 100)}%` : 'Exact match')}</td>
-                                <td>${s.min}</td>
-                                <td style="font-weight: 600; color: #7c3aed;">${s.mean}</td>
-                                <td>${s.max}</td>
-                                <td><b>${s.n_eligible ?? s.n_effective}</b> / ${s.total_rows}</td>
+                                <td style="font-size: 0.8rem; color: #64748b;">${s?.col_type === 'amino_acid_sequence' ? 'Amino acid sequence' : s?.col_type === 'nucleotide_sequence' ? 'Nucleotide sequence' : s?.col_type?.toUpperCase() ?? 'Unavailable'}</td>
+                                <td style="font-family: monospace; font-size: 0.85rem;">${escapeHtmlAttribute(s?.target_value ?? 'Unavailable')}</td>
+                                <td>${formatPriorAcceptanceRule(s)}</td>
+                                <td>${formatResultNumber(s?.min)}</td>
+                                <td style="font-weight: 600; color: #7c3aed;">${formatResultNumber(s?.mean)}</td>
+                                <td>${formatResultNumber(s?.max)}</td>
+                                <td><b>${formatResultNumber(s?.n_eligible ?? s?.n_effective)}</b> / ${formatResultNumber(s?.total_rows)}</td>
                             </tr>
                         `).join('')}
                     </tbody>
@@ -1775,7 +1801,7 @@ export function renderTransferDiagnostics(transfer) {
                 font: { size: 14, family: 'Inter, sans-serif' }
             },
             xaxis: { title: 'Dataset Row', tickangle: -45 },
-            yaxis: { title: 'Weight in GP [0.0 - 1.0]', range: [0, 1.05] },
+            yaxis: { title: 'Combined prior relevance', range: [0, 1.05] },
             margin: { l: 50, r: 20, t: 40, b: 60 },
             plot_bgcolor: '#f8fafc',
             paper_bgcolor: '#ffffff'
@@ -1788,32 +1814,52 @@ export function renderTransferDiagnostics(transfer) {
 /**
  * Performance metrics table (R2, MSE)
  */
-export function renderTBOPerformanceTable(performance) {
+export function renderTBOPerformanceTable(performance, transfer) {
     const container = document.getElementById('tbo-performance-container');
-    if (!container || !performance) return;
+    if (!container) return;
+    const entries = Object.entries(performance || {});
+    if (!entries.length) {
+        container.textContent = transfer?.standard_bo_diagnostics?.performance_note || 'Model fit statistics are unavailable for this run.';
+        return;
+    }
+
+    const validation = transfer?.algorithm_used === 'standard_bo';
+    const description = validation
+        ? 'Standard BO evaluates predictive performance using five-fold cross-validation.'
+        : 'Training-fit R² and MSE summarize how closely the surrogate reproduces the observations used to fit it.';
 
     let html = `
         <h3 style="margin-bottom: 0.75rem; font-size: 1rem; color: var(--text-primary);">Surrogate Model Fit Quality</h3>
         <p style="margin:0 0 0.75rem;font-size:0.82rem;color:var(--text-secondary);background:#f8fafc;border-left:3px solid #7c3aed;padding:8px 12px;">
-            This is an <b>in-sample training-fit R²</b>. It is useful for diagnosing the fitted GP but is normally higher than SA's held-out validation R² and should not be compared directly.
+            ${description}
         </p>
         <div class="table-container">
             <table class="setup-table">
-                <thead><tr><th>Objective</th><th>Training-fit R²</th><th>Training MSE</th><th>Quality Assessment</th></tr></thead>
+                <thead><tr><th>Objective</th><th>${validation ? 'Validation R²' : 'Training-fit R²'}</th>${validation ? '' : '<th>Training MSE</th>'}<th>Quality Assessment</th></tr></thead>
                 <tbody>
     `;
 
-    Object.entries(performance).forEach(([obj, metrics]) => {
-        const r2 = metrics.r2;
-        const color = r2 >= 0.7 ? '#10b981' : r2 >= 0.4 ? '#f59e0b' : '#ef4444';
-        const rating = r2 >= 0.7 ? 'Strong Fit' : r2 >= 0.4 ? 'Moderate Fit' : 'Exploratory (Sparse Data)';
+    entries.forEach(([obj, metrics]) => {
+        const r2 = metrics?.r2;
+        let color = 'var(--text-secondary)';
+        let rating = 'Unavailable';
+        if (Number.isFinite(r2)) {
+            if (validation) {
+                rating = metrics.status ?? 'Unavailable';
+                color = { Good: '#10b981', Limited: '#f59e0b', Poor: '#ef4444' }[rating] ?? color;
+            } else {
+                color = r2 >= 0.7 ? '#10b981' : r2 >= 0.4 ? '#f59e0b' : '#ef4444';
+                rating = r2 >= 0.7 ? 'Strong Fit' : r2 >= 0.4 ? 'Moderate Fit' : 'Exploratory (Sparse Data)';
+            }
+        }
+        const detail = metrics?.message ? `<br>${escapeHtmlAttribute(metrics.message)}` : '';
 
         html += `
             <tr>
-                <td style="font-weight: 500;">${obj}</td>
-                <td style="font-weight: 700; color: ${color};">${r2.toFixed(3)}</td>
-                <td>${metrics.mse.toFixed(4)}</td>
-                <td><span style="color: ${color}; font-weight: 600;">${rating}</span></td>
+                <td style="font-weight: 500;">${validation && obj === 'global_success' ? 'Global success' : escapeHtmlAttribute(obj)}</td>
+                <td style="font-weight: 700; color: ${color};">${formatResultNumber(r2, 3)}</td>
+                ${validation ? '' : `<td>${formatResultNumber(metrics?.mse, 4)}</td>`}
+                <td><span style="color: ${color}; font-weight: 600;">${escapeHtmlAttribute(rating)}</span>${detail}</td>
             </tr>
         `;
     });
@@ -2032,20 +2078,24 @@ export async function runTransferBOEstimate() {
                 ? `<div style="margin-bottom:0.8rem;color:#166534;font-size:0.82rem;">Using the same ${workload.model_rows_used} exact GP training rows as the completed optimization.</div>`
                 : '';
             resultsBox.innerHTML = `
-                <div style="margin-bottom:0.8rem;font-weight:700;">Estimated Global Success: <span style="color:#7c3aed;">${data.global_success}%</span></div>
+                <div style="margin-bottom:0.8rem;font-weight:700;">Estimated Global Success: <span style="color:#7c3aed;">${formatResultNumber(data.global_success, undefined, '%')}</span></div>
                 ${workloadNotice}
                 ${recoveryNotice}
                 ${reusedRowsNotice}
                 <div style="display: flex; gap: 1.5rem; flex-wrap: wrap;">
                     ${Object.entries(data.results).map(([obj, vals]) => {
                         const violation = violationMap.get(obj);
+                        const success = vals?.success;
+                        const successColor = Number.isFinite(success)
+                            ? (success > 80 ? '#15803d' : success > 50 ? '#b45309' : '#b91c1c')
+                            : 'var(--text-secondary)';
                         return `
                         <div style="background: white; border: 1px solid #cbd5e1; padding: 1rem 1.5rem; border-radius: 10px; flex: 1; min-width: 180px;">
                             <span style="font-size: 0.85rem; color: #64748b; font-weight: 500;">${obj}</span>
                             <div style="font-size: 1.4rem; font-weight: 700; color: #7c3aed; margin-top: 0.25rem;">
-                                ${vals.mean} <span style="font-size: 0.9rem; font-weight: normal; color: #94a3b8;">± ${vals.std}</span>
+                                ${formatResultNumber(vals?.mean)} <span style="font-size: 0.9rem; font-weight: normal; color: #94a3b8;">± ${formatResultNumber(vals?.std)}</span>
                             </div>
-                            <div style="font-size:0.85rem;margin-top:0.35rem;color:${vals.success > 80 ? '#15803d' : (vals.success > 50 ? '#b45309' : '#b91c1c')};">Success: ${vals.success}%</div>
+                            <div style="font-size:0.85rem;margin-top:0.35rem;color:${successColor};">Success: ${formatResultNumber(success, undefined, '%')}</div>
                             ${violation ? `<div title="Predicted ${violation.predicted ?? 'N/A'} violates ${violation.operator} ${violation.limit}" style="margin-top:0.35rem;color:#b91c1c;font-weight:700;">🚫 Violated: ${violation.operator} ${violation.limit}</div>` : ''}
                         </div>
                     `;}).join('')}
@@ -2522,10 +2572,10 @@ function buildTBOExperimentTraces(result, threeDimensional) {
     const offSlice = experiments.filter(experiment => !experiment.in_slice);
     const overlay = result.overlay || {};
     const buildCustomData = points => points.map(point => [
-        point.exp_id, point.color, point.conditions, Number(point.weight || 0).toFixed(3)
+        point.exp_id, point.color ?? 'Unavailable', point.conditions, formatResultNumber(point.weight, 3)
     ]);
     const buildCompactCustomData = points => points.map(point => [
-        point.exp_id, point.color, Number(point.weight || 0).toFixed(3)
+        point.exp_id, point.color ?? 'Unavailable', formatResultNumber(point.weight, 3)
     ]);
     const traces = [];
     const commonHover = `<b>Experiment #%{customdata[0]}</b> [%{customdata[4]}]<br>${result.x_label}: %{x}<br>${result.y_label}: %{y}<br>${result.color_label}: %{customdata[1]}<br>Relevance: %{customdata[3]}<br>%{customdata[2]}<extra></extra>`;

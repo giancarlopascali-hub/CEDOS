@@ -78,7 +78,7 @@ test('Auto TransBO mirrors supported manual transfer settings and retains priors
     };
     const browser = doc({
         'tbo-batch-size': input('2'), 'tbo-kernel-select': input('matern52'),
-        'tbo-acq-select': input('LCB'), 'tbo-exploration': input('0.5'),
+        'tbo-acq-select': input('LCB'), 'tbo-exploration': input('0.8'),
         'tbo-noiseless-toggle': { checked: true },
         'tbo-avoid-reval-toggle': { checked: true },
         'tbo-prior-cap-slider': input('300'),
@@ -94,11 +94,13 @@ test('Auto TransBO mirrors supported manual transfer settings and retains priors
         name: 'source', col_type: 'categorical', target_value: 'B', prior_weight: 100
     }]);
     assert.deepEqual(adapter.payload.tweaks, {
-        batch_size: 2, kernel: 'matern52', acq_type: 'LCB', exploration: 0.5,
-        noiseless: true, avoid_reval: false, max_gp_rows: 300,
+        batch_size: 2, kernel: 'matern52', acq_type: 'LCB', exploration: 0.8,
+        noiseless: true, avoid_reval: true, max_gp_rows: 300,
         allow_reduced_row_recovery: false,
         constraints: { numerical: [], disallowed: [] }, objective_constraints: []
     });
+    browser.getElementById('tbo-avoid-reval-toggle').checked = false;
+    assert.equal(buildAutoTBOPayload(win, browser).payload.tweaks.avoid_reval, false);
     for (const col_type of ['amino_acid_sequence', 'nucleotide_sequence']) {
         win.priorConfigs.source = {
             col_type,
