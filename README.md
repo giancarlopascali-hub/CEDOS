@@ -24,7 +24,7 @@ Auto still uses the CEDOS folder-exchange companion on your own computer. In Aut
 
 The code must match the Space's `CEDOS_AUTO_TOKEN` secret. A Space restart clears active Auto campaigns and background jobs, so start a fresh campaign after a restart.
 
-Every push to the [GitHub repository](https://github.com/giancarlopascali-hub/CEDOS)'s `main` branch runs the automated checks, publishes a clean runtime bundle to this Space, and verifies its `/health` and `/version` endpoints. The GitHub Actions `HF_TOKEN` secret authorizes this sync; the Space's `CEDOS_AUTO_TOKEN` secret is only for the Auto exchange. Neither secret belongs in source code.
+Every push to the [GitHub repository](https://github.com/giancarlopascali-hub/CEDOS)'s `main` branch runs the automated checks, publishes a clean runtime bundle to this Space, and verifies its `/health` and `/version` endpoints. Hugging Face issues a short-lived credential to `deploy_hf.yml` on the repository's `main` branch for publishing to this Space. To check write access, run the workflow manually with `verify_access_only` selected. The Space uses its separate `CEDOS_AUTO_TOKEN` secret for the Auto exchange.
 
 ## Start CEDOS locally
 
