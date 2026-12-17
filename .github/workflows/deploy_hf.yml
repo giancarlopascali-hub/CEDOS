@@ -4,12 +4,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      verify_access_only:
+        description: Check Hugging Face write access without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: cedos-production
+  group: cedos-${{ inputs.verify_access_only && 'auth-check' || 'production' }}
   cancel-in-progress: true
 
 jobs:
@@ -36,11 +41,19 @@ jobs:
   deploy:
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
           lfs: true
+      - name: Install the Hugging Face client for trusted publishing
+        run: |
+          python -m venv "$RUNNER_TEMP/cedos-hub"
+          "$RUNNER_TEMP/cedos-hub/bin/pip" install --disable-pip-version-check huggingface_hub==1.19.0
       - name: Write deployment metadata
+        if: ${{ !inputs.verify_access_only }}
         shell: bash
         run: |
           FOUNDATION=$(python -c "import json; print(json.load(open('alignment/edos.lock'))['commit'])")
@@ -49,22 +62,20 @@ jobs:
             --application CEDOS \
             --application-commit "${GITHUB_SHA}" \
             --foundation-commit "$FOUNDATION"
-      - name: Publish clean Space bundle
+      - name: Verify write access and publish when requested
         id: publish
         shell: bash
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_OIDC_RESOURCE: spaces/realgcp/CEDOS
+          VERIFY_ONLY: ${{ inputs.verify_access_only || false }}
         run: |
           set -euo pipefail
+          HF_TOKEN=$("$RUNNER_TEMP/cedos-hub/bin/hf" auth token)
           test -n "$HF_TOKEN"
+          printf '::add-mask::%s\n' "$HF_TOKEN"
+          export HF_TOKEN
+          "$RUNNER_TEMP/cedos-hub/bin/python" -c 'from huggingface_hub import HfApi; HfApi().auth_check("realgcp/CEDOS", repo_type="space", write=True)'
           GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/spaces/realgcp/CEDOS hf_repo
-          git -C hf_repo rm -r --ignore-unmatch .
-          rsync -a app.py Dockerfile requirements.txt README.md build-info.json \
-            .dockerignore .gitattributes LICENSE NOTICE CITATION.cff CITATION.md \
-            THIRD_PARTY_NOTICES.md hf_repo/
-          rsync -a src/ hf_repo/src/
-          rsync -a static/ hf_repo/static/
-          rsync -a templates/ hf_repo/templates/
           cat > "$RUNNER_TEMP/cedos-hf-askpass.sh" <<'EOF'
           #!/bin/sh
           case "$1" in
@@ -75,6 +86,18 @@ jobs:
           chmod 700 "$RUNNER_TEMP/cedos-hf-askpass.sh"
           export GIT_ASKPASS="$RUNNER_TEMP/cedos-hf-askpass.sh"
           export GIT_TERMINAL_PROMPT=0
+          if [[ "$VERIFY_ONLY" == "true" ]]; then
+            git -C hf_repo push --dry-run --no-verify origin HEAD:main
+            echo "Verified CEDOS Space write access with a short-lived credential."
+            exit 0
+          fi
+          git -C hf_repo rm -r --ignore-unmatch .
+          rsync -a app.py Dockerfile requirements.txt README.md build-info.json \
+            .dockerignore .gitattributes LICENSE NOTICE CITATION.cff CITATION.md \
+            THIRD_PARTY_NOTICES.md hf_repo/
+          rsync -a src/ hf_repo/src/
+          rsync -a static/ hf_repo/static/
+          rsync -a templates/ hf_repo/templates/
           cd hf_repo
           git config user.email "action@github.com"
           git config user.name "CEDOS deployment"
@@ -86,6 +109,7 @@ jobs:
           fi
           echo "hf_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Verify live deployment
+        if: ${{ !inputs.verify_access_only }}
         shell: bash
         run: |
           python deployment/verify_hf.py \
