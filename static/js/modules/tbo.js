@@ -1694,9 +1694,10 @@ export function renderTransferDiagnostics(transfer) {
 
     section.classList.remove('hidden');
 
+    const standardBO = transfer.algorithm_used === 'standard_bo';
     const algoName = transfer.algorithm_used === 'fixed_noise_gp' ? 'Heteroscedastic Fixed-Noise GP' :
                      transfer.algorithm_used === 'multitask_gp' ? 'Multi-Task GP' :
-                     transfer.algorithm_used === 'standard_bo' ? 'Standard BO (no Prior Targets)' :
+                     standardBO ? 'Standard BO (no Prior Targets)' :
                      transfer.algorithm_used === 'cold_start_sobol' ? 'Cold-Start Sobol' : 'Unavailable';
     const fittedRows = transfer.algorithm_used === 'cold_start_sobol' ? 0 : transfer.model_rows_used;
 
@@ -1707,13 +1708,13 @@ export function renderTransferDiagnostics(transfer) {
                 <b style="color: #7c3aed; font-size: 1rem;">${algoName}</b>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.75rem 1.25rem; border-radius: 10px; flex: 1; min-width: 160px;">
-                <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">Eligible Prior Rows</span>
+                <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">${standardBO ? 'Valid Dataset Rows' : 'Eligible Prior Rows'}</span>
                 <b style="color: var(--text-primary); font-size: 1rem;">${formatResultNumber(transfer.effective_rows ?? transfer.eligible_rows)} / ${formatResultNumber(transfer.total_rows ?? transfer.standard_bo_diagnostics?.rows_received)}</b>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.75rem 1.25rem; border-radius: 10px; flex: 1; min-width: 180px;">
                 <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">Rows Used for Exact GP</span>
                 <b style="color: #7c3aed; font-size: 1rem;">${formatResultNumber(fittedRows)}</b>
-                <span style="font-size:0.75rem;color:#64748b;display:block;">Requested max: ${formatResultNumber(transfer.requested_gp_rows)}${Number.isFinite(transfer.eligible_rows) ? ` · ${transfer.eligible_rows} satisfy the Prior rules` : ''}</span>
+                <span style="font-size:0.75rem;color:#64748b;display:block;">Requested max: ${formatResultNumber(transfer.requested_gp_rows)}${!standardBO && Number.isFinite(transfer.eligible_rows) ? ` · ${transfer.eligible_rows} satisfy the Prior rules` : ''}</span>
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.75rem 1.25rem; border-radius: 10px; flex: 1; min-width: 140px;">
                 <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">RDKit Fingerprints</span>
@@ -1721,7 +1722,7 @@ export function renderTransferDiagnostics(transfer) {
             </div>
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.75rem 1.25rem; border-radius: 10px; flex: 1; min-width: 140px;">
                 <span style="font-size: 0.8rem; color: #64748b; display: block; font-weight: 500;">Combination Mode</span>
-                <b style="color: var(--text-primary); font-size: 1rem; text-transform: capitalize;">${transfer.prior_combine_rule || 'Multiply'}</b>
+                <b style="color: var(--text-primary); font-size: 1rem; text-transform: capitalize;">${standardBO ? 'No priors' : transfer.prior_combine_rule ?? 'Unavailable'}</b>
             </div>
         </div>
     `;
@@ -1776,7 +1777,10 @@ export function renderTransferDiagnostics(transfer) {
     if (panel) panel.innerHTML = statsHtml;
 
     // Render Plotly Bar Chart of combined row weights
-    if (transfer.combined_weights && transfer.combined_weights.length > 0 && window.Plotly) {
+    const weightChart = document.getElementById('tbo-weight-chart');
+    const haveWeights = Array.isArray(transfer.combined_weights) && transfer.combined_weights.some(Number.isFinite);
+    weightChart?.classList.toggle('hidden', !haveWeights);
+    if (haveWeights && weightChart && window.Plotly) {
         const xLabels = transfer.source_labels || transfer.combined_weights.map((_, i) => `Row ${i+1}`);
         const weights = transfer.combined_weights;
 
