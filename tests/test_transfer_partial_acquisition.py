@@ -1,5 +1,8 @@
 """Numerical regression tests for partially observed TransBO experiments."""
 
+import math
+from threading import Event
+
 import pandas as pd
 import pytest
 import torch
@@ -168,3 +171,72 @@ def test_parego_batch_uses_fresh_scalarizations_and_pending_points(monkeypatch):
     assert len(proposals) == 2 and len(pending_points) == 1
     torch.testing.assert_close(pending_points[0], torch.tensor([[0.61]]))
     assert not torch.equal(*scalarizations)
+
+
+def _smooth_prior_run(single=False, **controls):
+    x = [i / 8 for i in range(9)]
+    frame = pd.DataFrame({
+        'x': x, 'context': [23.43] * 9,
+        'y': [1 + value**2 for value in x],
+        'z': [None if i in (0, 4) else round(math.sin(3 * value + 1 / 3) + 2 * value, 4)
+              for i, value in enumerate(x)],
+    })
+    objectives = [{'name': 'z', 'type': 'minimize', 'importance': 35}]
+    if not single:
+        objectives.insert(0, {'name': 'y', 'type': 'maximize', 'importance': 65})
+    return transfer_bo.run_transfer_bo_optimization(
+        frame, [{'name': 'x', 'type': 'continuous', 'range': '[0, 1]'}], objectives,
+        [{'name': 'context', 'col_type': 'numerical', 'target_value': 100, 'tolerance': 100}],
+        {'acq_type': 'EI'}, torch.device('cpu'), torch.device('cpu'), **controls,
+    )
+
+
+def _convergence_error(*args, **kwargs):
+    raise transfer_bo.ModelFittingError('All attempts to fit the model have failed.')
+
+
+@pytest.mark.parametrize('single', [True, False])
+def test_fitting_retry_validates_each_objective_before_ranking(monkeypatch, single):
+    monkeypatch.setattr(transfer_bo, 'fit_gpytorch_mll', _convergence_error)
+    suggestions, _, info, _ = _smooth_prior_run(single)
+    checked = info['fit_retry']['objectives']
+    assert [fit['label'] for fit in checked] == (
+        ["transfer objective 'z'"] if single else ["transfer objective 'y'", "transfer objective 'z'"]
+    )
+    assert all(fit['attempts'] == 1 for fit in checked)
+    assert info['proposal_method'] == 'acquisition'
+    assert len(suggestions) == 1
+
+
+@pytest.mark.parametrize('failure, expected', [
+    (transfer_bo.BOModelFitError('invalid posterior'), transfer_bo.TransferGPFitError),
+    (transfer_bo.BOCalculationCancelled('cancelled'), transfer_bo.TransferCalculationCancelled),
+    (transfer_bo.BOTimeoutExceeded('expired fit'), transfer_bo.TransferGPFitTimeout),
+])
+def test_failed_or_interrupted_refit_cannot_produce_proposals(monkeypatch, failure, expected):
+    monkeypatch.setattr(transfer_bo, 'fit_gpytorch_mll', _convergence_error)
+    def fail_refit(*args, **kwargs):
+        raise failure
+    monkeypatch.setattr(transfer_bo, '_fit_required_model', fail_refit)
+    with pytest.raises(expected, match=str(failure)):
+        _smooth_prior_run()
+
+
+def test_cancel_during_primary_failure_skips_refit(monkeypatch):
+    cancel = Event()
+    def cancel_fit(*args, **kwargs):
+        cancel.set()
+        _convergence_error()
+    monkeypatch.setattr(transfer_bo, 'fit_gpytorch_mll', cancel_fit)
+    monkeypatch.setattr(transfer_bo, '_fit_required_model', lambda *args, **kw: pytest.fail('Unexpected refit'))
+    with pytest.raises(transfer_bo.TransferCalculationCancelled):
+        _smooth_prior_run(cancel_event=cancel)
+
+
+def test_resource_error_on_primary_fit_is_left_to_row_recovery(monkeypatch):
+    def resource_failure(*args, **kwargs):
+        raise MemoryError('out of memory')
+    monkeypatch.setattr(transfer_bo, 'fit_gpytorch_mll', resource_failure)
+    monkeypatch.setattr(transfer_bo, '_fit_required_model', lambda *args, **kw: pytest.fail('Unexpected refit'))
+    with pytest.raises(transfer_bo.TransferGPFitError, match='out of memory'):
+        _smooth_prior_run()

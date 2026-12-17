@@ -20,6 +20,7 @@ from gpytorch.kernels import RBFKernel, MaternKernel, ScaleKernel
 from botorch.models import SingleTaskGP, MixedSingleTaskGP, ModelListGP
 from botorch.models.transforms import Standardize, Normalize
 from botorch.fit import fit_gpytorch_mll
+from botorch.exceptions.errors import ModelFittingError
 from botorch.optim.initializers import gen_batch_initial_conditions
 
 # Acquisition functions
@@ -55,13 +56,14 @@ from src.core.feasibility import (
     ProbabilityOfFeasibilityAcquisition,
     candidate_feasibility_report,
 )
-from src.core.bo_policy import load_bo_budget, select_bo_policy
+from src.core.bo_policy import BOCalculationCancelled, BOModelFitError, BOTimeoutExceeded, load_bo_budget, select_bo_policy
 from src.core.prior_utils import (
     assert_rdkit,
     compute_combined_prior_relevance,
 )
 from src.core.transfer_validation import validate_transfer_predictions
 from src.core.bo import (
+    _fit_required_model,
     clean_dataframe,
     exploration_to_beta,
     infer_decimal_precision,
@@ -766,6 +768,44 @@ def run_transfer_bo_optimization(
         check_control()
     except (TransferCalculationCancelled, TransferGPFitTimeout):
         raise
+    except ModelFittingError:
+        # BoTorch can reject every L-BFGS attempt, particularly for smooth
+        # data in single precision. Retry only this convergence failure, on
+        # the same observations and model, using EDOS's finite-posterior checks.
+        check_control()
+        retry_end = time.monotonic() + budget.fit_phase_timeout_sec
+        if deadline_monotonic is not None:
+            retry_end = min(retry_end, deadline_monotonic)
+        checked_fits = []
+        objectives_mll = mll.mlls if isinstance(mll, SumMarginalLogLikelihood) else [mll]
+        try:
+            for objective, likelihood in zip(objectives_config, objectives_mll):
+                check_control()
+                remaining = retry_end - time.monotonic()
+                if remaining < 1.0:
+                    raise TransferGPFitTimeout('No time remains for the validated transfer GP refit.')
+                likelihood.train()
+                checked_fits.append(_fit_required_model(
+                    likelihood, label=f"transfer objective '{objective['name']}'",
+                    maxiter=fit_iterations, maxls=budget.fit_maxls, retries=0,
+                    timeout_sec=remaining, cancel_event=cancel_event, deadline=retry_end,
+                ))
+        except BOCalculationCancelled as exc:
+            raise TransferCalculationCancelled(str(exc)) from exc
+        except BOTimeoutExceeded as exc:
+            raise TransferGPFitTimeout(str(exc)) from exc
+        except BOModelFitError as exc:
+            check_control()
+            raise TransferGPFitError(f'Transfer GP validated refit failed: {exc}') from exc
+        check_control()
+        mll.eval()
+        transfer_diagnostics['fit_retry'] = {
+            'method': 'validated_scipy', 'objectives': checked_fits,
+            'message': (
+                'The initial GP fit did not converge. TransBO refitted each objective '
+                'and verified finite predictions before ranking proposals.'
+            ),
+        }
     except Exception as e:
         raise TransferGPFitError(f"Transfer GP model fitting failed: {e}") from e
 

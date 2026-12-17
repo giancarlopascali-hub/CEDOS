@@ -1803,6 +1803,11 @@ export function renderTransferDiagnostics(transfer) {
     const panel = document.getElementById('tbo-diagnostics-panel');
     if (panel) {
         panel.innerHTML = statsHtml;
+        if (transfer.fit_retry?.message) {
+            const note = document.createElement('p');
+            note.textContent = transfer.fit_retry.message;
+            panel.prepend(note);
+        }
         const acquisitionLabels = {
             lcb: 'LCB',
             weighted_ei: 'weighted expected improvement', weighted_noisy_ei: 'weighted noisy expected improvement',

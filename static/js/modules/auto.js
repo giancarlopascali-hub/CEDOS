@@ -427,6 +427,7 @@ async function runOptimizer(current) {
         }
         const diagnostics = result.constraint_status;
         if (diagnostics?.message) log(diagnostics.message, 'warning');
+        if (result.transfer?.fit_retry?.message) log(result.transfer.fit_retry.message);
         if (result.transfer?.duplicate_filter?.rejected) {
             log(result.transfer.duplicate_filter.message, 'warning');
         }
