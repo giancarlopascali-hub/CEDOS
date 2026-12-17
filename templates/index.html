@@ -53,7 +53,7 @@
                     <label class="cedos-toggle"><input id="cedos-auto-toggle" type="checkbox"> Show Auto</label>
                     <span class="cedos-active-label">Active optimizer: <strong id="cedos-optimizer-name">BO</strong></span>
                 </div>
-                <p id="cedos-transbo-limit" class="cedos-limit hidden">Standard BO can enforce numerical feature constraints and avoid repeated experiments. The current TransBO GP path cannot guarantee either setting, so CEDOS disables them for TransBO rather than silently returning a candidate that breaks your rules.</p>
+                <p id="cedos-transbo-limit" class="cedos-limit hidden">Numerical feature constraints require standard BO. In TransBO Tweaks, enable No Re-evaluation to skip repeated experiments at the current Prior Targets.</p>
                 <p id="cedos-notice" class="cedos-notice hidden" role="status" aria-live="polite"></p>
         </header>
 
