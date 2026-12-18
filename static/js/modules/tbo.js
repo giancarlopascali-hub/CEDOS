@@ -51,8 +51,13 @@ async function safeJson(response) {
 let latestTBOResults = null;
 let activeTBOOptimizationJobId = null;
 let activeTBOEstimateJobId = null;
-let activeTBOSurfaceJobId = null;
-let activeTBOSurfaceCancellation = null;
+let activeSurfaceRequest = null;
+let surfaceRefreshTimer = null;
+let surfaceSetupTimer = null;
+let surfaceSetupKey = null;
+let surfaceFitDeferred = false;
+let manualTransferJobs = 0;
+const plotChoices = new Map();
 let tboSelectionPreview = null;
 let tboSelectionPreviewTimer = null;
 let tboSelectionPreviewController = null;
@@ -214,7 +219,7 @@ export function resetTBOState() {
     tboSelectionPreview = null;
     cancelBackgroundJob(activeTBOOptimizationJobId);
     cancelBackgroundJob(activeTBOEstimateJobId);
-    cancelActiveTBOPlot();
+    stopTBOSurfaceRefresh();
     activeTBOOptimizationJobId = null;
     activeTBOEstimateJobId = null;
 }
@@ -1477,7 +1482,10 @@ export async function runTransferBO() {
         tweaks: tweaksPayload
     });
 
+    manualTransferJobs++;
     try {
+        await yieldTBOSurfaceWorker();
+        requestController.signal.throwIfAborted();
         const completed = await submitAndPollJob('/transfer_optimize_submit', payload, {
             signal: requestController.signal,
             onProgress: (status, jobId) => {
@@ -1522,9 +1530,6 @@ export async function runTransferBO() {
         renderTBOPerformanceTable(data.performance, data.transfer, payload.compute_performance);
         renderTBOEstimator();
 
-        // Update response surface if active
-        renderTBOVisualization();
-
     } catch (e) {
         if (e.name !== 'AbortError') {
             alert(`Error: ${e.message}`);
@@ -1536,6 +1541,8 @@ export async function runTransferBO() {
         activeTBOOptimizationJobId = null;
         stopTBOProgressTicker();
         if (overlay) overlay.classList.add('hidden');
+        manualTransferJobs--;
+        resumeDeferredSurfaceFit();
         if (window.currentAbortController === requestController) {
             window.currentAbortController = null;
         }
@@ -2151,7 +2158,10 @@ export async function runTransferBOEstimate() {
     const estimateController = new AbortController();
     if (abortButton) abortButton.onclick = () => estimateController.abort();
 
+    manualTransferJobs++;
     try {
+        await yieldTBOSurfaceWorker();
+        estimateController.signal.throwIfAborted();
         const completed = await submitAndPollJob('/transfer_estimate_submit', payload, {
             signal: estimateController.signal,
             onProgress: (status, jobId) => {
@@ -2217,6 +2227,8 @@ export async function runTransferBOEstimate() {
         if (progressContainer) progressContainer.classList.add('hidden');
         if (estimateBtn) estimateBtn.disabled = false;
         if (abortButton) abortButton.disabled = true;
+        manualTransferJobs--;
+        resumeDeferredSurfaceFit();
     }
 }
 
@@ -2229,7 +2241,38 @@ export function initTBOVisualizationDropdown() {
     const select = document.getElementById('tbo-vis-type-select');
     if (select && !select.dataset.tboInitialized) {
         select.dataset.tboInitialized = 'true';
-        surfaceCsv.observeControls(cancelActiveTBOPlot);
+        const controls = document.getElementById('tbo-vis-controls');
+        const remember = event => {
+            const el = event.target;
+            if (!el.matches('select, input')) return;
+            const key = el.id || JSON.stringify([el.className, el.dataset.feat, el.type]);
+            if (plotChoices.get(key) === el.value) return;
+            plotChoices.set(key, el.value);
+            if (el.matches('[data-feat], [id$="-res"]')) scheduleTBOSurfaceFit();
+        };
+        controls.addEventListener('input', remember);
+        controls.addEventListener('change', remember);
+        const refreshConditions = event => {
+            if (['Dataset uploaded', 'Dataset cleared'].includes(event.detail?.reason)) {
+                plotChoices.clear();
+                controls.replaceChildren();
+            }
+            clearTimeout(surfaceSetupTimer);
+            // The shell reports mutations from a capture listener. A native select or
+            // number editor can still be writing its model value in the target handler.
+            surfaceSetupTimer = setTimeout(() => {
+                surfaceSetupTimer = null;
+                if (window.currentModule !== 'tbo' || select.value === 'trend' || !window.cedos.transBOEnabled) return;
+                if (window.currentData?.length) document.getElementById('tbo-visualization-section').classList.remove('hidden');
+                if (surfaceSetupKey !== tboSurfaceSetupKey()) renderTBOVisualization();
+            }, 0);
+        };
+        document.addEventListener('cedos:config-changed', refreshConditions);
+        document.addEventListener('cedos:dataset-changed', refreshConditions);
+        document.addEventListener('cedos:campaign-state', () => {
+            if (surfaceWorkerBusy()) void yieldTBOSurfaceWorker();
+            else resumeDeferredSurfaceFit();
+        });
         select.addEventListener('change', () => {
             renderTBOVisualization();
         });
@@ -2241,12 +2284,78 @@ export function initTBOVisualizationDropdown() {
     }
 }
 
+// Setup notifications include both input and change, as well as unrelated optimizer
+// settings. Refit only when the data or an input to the surface model changes.
+function tboSurfaceSetupKey() {
+    const columns = (window.currentColumns || []).map(name => {
+        const role = window.columnRoles[name];
+        if (role === 'prior') return [name, role, window.priorConfigs[name], window.boFeatureConfigs[name]];
+        if (role === 'feature') return [name, role, window.boFeatureConfigs[name]];
+        return [name, role, window.objectiveConfigs[name]?.included !== false];
+    });
+    return JSON.stringify([window.cedos.datasetRevision, columns, window.priorCombineRule,
+        document.getElementById('tbo-prior-cap-slider')?.value, document.getElementById('tbo-kernel-select')?.value]);
+}
+
+export function stopTBOSurfaceRefresh() {
+    clearTimeout(surfaceRefreshTimer);
+    clearTimeout(surfaceSetupTimer);
+    surfaceRefreshTimer = null;
+    surfaceSetupTimer = null;
+    surfaceSetupKey = null;
+    surfaceFitDeferred = false;
+    surfaceCsv.invalidate();
+    void cancelActiveTBOPlot();
+}
+
+function surfaceWorkerBusy() {
+    return manualTransferJobs > 0 || window.cedos.manualJobActive
+        || (window.cedos.campaignActive && window.cedos.campaignState !== 'review_optimizer');
+}
+
+function deferSurfaceFit() {
+    surfaceFitDeferred = true;
+    surfaceCsv.invalidate();
+    const view = document.getElementById('tbo-vis-type-select').value;
+    if (window.currentModule === 'tbo' && view !== 'trend') {
+        const plot = document.getElementById(`tbo-${view}-plot`);
+        try { Plotly.purge(plot); } catch (_) {}
+        plot.textContent = 'Plot refresh will resume when the analysis worker is available.';
+    }
+}
+
+// Optimizer and estimator jobs share the worker with response surfaces.
+export async function yieldTBOSurfaceWorker() {
+    if (surfaceRefreshTimer !== null || activeSurfaceRequest) {
+        clearTimeout(surfaceRefreshTimer);
+        surfaceRefreshTimer = null;
+        deferSurfaceFit();
+        await cancelActiveTBOPlot();
+    }
+}
+
+function resumeDeferredSurfaceFit() {
+    if (surfaceFitDeferred && !surfaceWorkerBusy() && window.currentModule === 'tbo'
+        && document.getElementById('tbo-vis-type-select').value !== 'trend') scheduleTBOSurfaceFit();
+}
+
+function scheduleTBOSurfaceFit() {
+    clearTimeout(surfaceRefreshTimer);
+    surfaceCsv.invalidate();
+    void cancelActiveTBOPlot();
+    const view = document.getElementById('tbo-vis-type-select').value;
+    surfaceRefreshTimer = setTimeout(() => {
+        surfaceRefreshTimer = null;
+        if (window.currentModule !== 'tbo' || document.getElementById('tbo-vis-type-select').value !== view) return;
+        if (view === 'contour') void updateTBOContourPlot();
+        if (view === 'surface') void updateTBOSurfacePlot();
+    }, 300);
+}
+
 function getTBOAllPlotFeatures() {
     return window.currentColumns.filter(c => {
         if (window.columnRoles[c] === 'prior') return true;
         if (window.columnRoles[c] === 'feature') {
-            const incBox = document.querySelector(`#tbo-features-list .tbo-feat-inc[data-col="${c}"]`);
-            if (incBox) return incBox.checked;
             return window.boFeatureConfigs[c] ? window.boFeatureConfigs[c].included !== false : true;
         }
         return false;
@@ -2282,6 +2391,10 @@ function getTBOFeatureCategoricalValues(featName) {
     return Array.from(seen).sort();
 }
 
+function surfaceOption(value, selected, label = value) {
+    return `<option value="${escapeHtmlAttribute(value)}" ${value === selected ? 'selected' : ''}>${escapeHtmlAttribute(label)}</option>`;
+}
+
 function buildTBOFixedInput(f, cssClass) {
     const colIdx = window.currentColumns.indexOf(f);
     const fType  = getTBOFeatureType(f);
@@ -2289,25 +2402,27 @@ function buildTBOFixedInput(f, cssClass) {
 
     if (fType === 'categorical') {
         const options = getTBOFeatureCategoricalValues(f);
-        const optHtml = options.map(v => `<option value="${v}">${v}</option>`).join('');
-        return `<div class="tweak-item"><label>${f}: <span style="font-size:0.75rem;color:var(--text-secondary);">(categorical)</span></label>
-                    <select class="${cssClass}" data-feat="${f}" style="width:100%;">${optHtml}</select></div>`;
+        const selected = plotChoices.get(JSON.stringify([cssClass, f, 'select-one']));
+        const optHtml = options.map(v => surfaceOption(v, selected)).join('');
+        return `<div class="tweak-item"><label>${escapeHtmlAttribute(f)}: <span style="font-size:0.75rem;color:var(--text-secondary);">(categorical)</span></label>
+                    <select class="${cssClass}" data-feat="${escapeHtmlAttribute(f)}" style="width:100%;">${optHtml}</select></div>`;
     } else {
         const numVals   = vals.map(v => parseFloat(v)).filter(v => !isNaN(v));
         const defaultVal = numVals.length > 0 ? (numVals.reduce((a, b) => a + b, 0) / numVals.length).toFixed(3) : '';
-        return `<div class="tweak-item"><label>${f}:</label>
-                    <input type="number" class="${cssClass}" data-feat="${f}" value="${defaultVal}" step="any" style="width:100%;"></div>`;
+        const selected = plotChoices.get(JSON.stringify([cssClass, f, 'number'])) ?? defaultVal;
+        return `<div class="tweak-item"><label>${escapeHtmlAttribute(f)}:</label>
+                    <input type="number" class="${cssClass}" data-feat="${escapeHtmlAttribute(f)}" value="${escapeHtmlAttribute(selected)}" step="any" style="width:100%;"></div>`;
     }
 }
 
 export function renderTBOVisualization() {
-    surfaceCsv.invalidate();
     const section = document.getElementById('tbo-visualization-section');
     if (!section) return;
 
     // Any setup/role change invalidates an in-flight surface request.  Expected
     // cancellation is silent; a new valid request will be started below.
-    cancelActiveTBOPlot();
+    stopTBOSurfaceRefresh();
+    if (window.currentModule !== 'tbo') return;
 
     if (!window.currentData || window.currentData.length === 0) {
         try {
@@ -2325,6 +2440,7 @@ export function renderTBOVisualization() {
     initTBOVisualizationDropdown();
 
     const viewType = document.getElementById('tbo-vis-type-select')?.value || 'trend';
+    if (viewType !== 'trend') surfaceSetupKey = tboSurfaceSetupKey();
     document.getElementById('tbo-trend-options')?.classList.toggle('hidden', viewType !== 'trend');
     document.getElementById('tbo-surface-csv')?.classList.toggle('hidden', viewType === 'trend');
     const trendPlotEl   = document.getElementById('tbo-trend-plot');
@@ -2347,7 +2463,7 @@ export function renderTBOVisualization() {
         if (contourPlotEl) contourPlotEl.style.display = 'block';
         const isValid = renderTBOContourControls();
         if (isValid) {
-            updateTBOContourPlot();
+            scheduleTBOSurfaceFit();
         }
     } else if (viewType === 'surface') {
         if (titleEl) titleEl.textContent = 'TransBO - 3D Surface Plot (Response Surface)';
@@ -2356,7 +2472,7 @@ export function renderTBOVisualization() {
         if (surfacePlotEl) surfacePlotEl.style.display = 'block';
         const isValid = renderTBOSurfaceControls();
         if (isValid) {
-            updateTBOSurfacePlot();
+            scheduleTBOSurfaceFit();
         }
     }
 }
@@ -2386,9 +2502,10 @@ function renderTBOContourControls() {
         return false;
     }
 
-    const currentX   = document.getElementById('tbo-contour-x')?.value;
-    const currentY   = document.getElementById('tbo-contour-y')?.value;
-    const currentObj = document.getElementById('tbo-contour-obj')?.value;
+    const currentX   = document.getElementById('tbo-contour-x')?.value ?? plotChoices.get('tbo-contour-x');
+    const currentY   = document.getElementById('tbo-contour-y')?.value ?? plotChoices.get('tbo-contour-y');
+    const currentObj = document.getElementById('tbo-contour-obj')?.value ?? plotChoices.get('tbo-contour-obj');
+    const currentRes = plotChoices.get('tbo-contour-res') || '25';
 
     const xSelected   = numFeatCols.includes(currentX) ? currentX : numFeatCols[0];
     const ySelected   = numFeatCols.includes(currentY) && currentY !== xSelected ? currentY : (numFeatCols.find(f => f !== xSelected) || numFeatCols[0]);
@@ -2398,27 +2515,27 @@ function renderTBOContourControls() {
         <div class="tweak-item">
             <label>X-Axis Feature (numerical):</label>
             <select id="tbo-contour-x" style="width: 100%;">
-                ${numFeatCols.map(f => `<option value="${f}" ${f === xSelected ? 'selected' : ''}>${f}</option>`).join('')}
+                ${numFeatCols.map(f => surfaceOption(f, xSelected)).join('')}
             </select>
         </div>
         <div class="tweak-item">
             <label>Y-Axis Feature (numerical):</label>
             <select id="tbo-contour-y" style="width: 100%;">
-                ${numFeatCols.map(f => `<option value="${f}" ${f === ySelected ? 'selected' : ''}>${f}</option>`).join('')}
+                ${numFeatCols.map(f => surfaceOption(f, ySelected)).join('')}
             </select>
         </div>
         <div class="tweak-item">
             <label>Objective (Color &amp; Contours):</label>
             <select id="tbo-contour-obj" style="width: 100%;">
-                ${objCols.map(o => `<option value="${o}" ${o === objSelected ? 'selected' : ''}>${o}</option>`).join('')}
+                ${objCols.map(o => surfaceOption(o, objSelected)).join('')}
             </select>
         </div>
         <div class="tweak-item">
             <label>Grid Resolution:</label>
             <select id="tbo-contour-res" style="width: 100%;">
-                <option value="15">15 &#215; 15 (Fast)</option>
-                <option value="25" selected>25 &#215; 25 (Standard)</option>
-                <option value="40">40 &#215; 40 (High)</option>
+                <option value="15" ${currentRes === '15' ? 'selected' : ''}>15 &#215; 15 (Fast)</option>
+                <option value="25" ${currentRes === '25' ? 'selected' : ''}>25 &#215; 25 (Standard)</option>
+                <option value="40" ${currentRes === '40' ? 'selected' : ''}>40 &#215; 40 (High)</option>
             </select>
         </div>
     `;
@@ -2437,9 +2554,9 @@ function renderTBOContourControls() {
     controls.style.display = 'grid';
 
     document.getElementById('tbo-contour-update-btn')?.addEventListener('click', updateTBOContourPlot);
-    document.getElementById('tbo-contour-x')?.addEventListener('change', () => { renderTBOContourControls(); updateTBOContourPlot(); });
-    document.getElementById('tbo-contour-y')?.addEventListener('change', () => { renderTBOContourControls(); updateTBOContourPlot(); });
-    document.getElementById('tbo-contour-obj')?.addEventListener('change', updateTBOContourPlot);
+    document.getElementById('tbo-contour-x')?.addEventListener('change', renderTBOVisualization);
+    document.getElementById('tbo-contour-y')?.addEventListener('change', renderTBOVisualization);
+    document.getElementById('tbo-contour-obj')?.addEventListener('change', scheduleTBOSurfaceFit);
     return true;
 }
 
@@ -2464,11 +2581,11 @@ function renderTBOSurfaceControls() {
         return false;
     }
 
-    const currentX     = document.getElementById('tbo-surf-x')?.value;
-    const currentY     = document.getElementById('tbo-surf-y')?.value;
-    const currentZ     = document.getElementById('tbo-surf-z')?.value;
-    const currentColor = document.getElementById('tbo-surf-color')?.value;
-    const currentRes   = document.getElementById('tbo-surf-res')?.value || '15';
+    const currentX     = document.getElementById('tbo-surf-x')?.value ?? plotChoices.get('tbo-surf-x');
+    const currentY     = document.getElementById('tbo-surf-y')?.value ?? plotChoices.get('tbo-surf-y');
+    const currentZ     = document.getElementById('tbo-surf-z')?.value ?? plotChoices.get('tbo-surf-z');
+    const currentColor = document.getElementById('tbo-surf-color')?.value ?? plotChoices.get('tbo-surf-color');
+    const currentRes   = plotChoices.get('tbo-surf-res') || '15';
 
     const xSelected     = numFeatCols.includes(currentX) ? currentX : numFeatCols[0];
     const ySelected     = numFeatCols.includes(currentY) && currentY !== xSelected ? currentY : (numFeatCols.find(f => f !== xSelected) || numFeatCols[0]);
@@ -2479,13 +2596,13 @@ function renderTBOSurfaceControls() {
 
     let zOptionsHtml = `<optgroup label="Objectives">`;
     objCols.forEach(o => {
-        zOptionsHtml += `<option value="${o}" ${o === zSelected ? 'selected' : ''}>${o} (Objective)</option>`;
+        zOptionsHtml += surfaceOption(o, zSelected, `${o} (Objective)`);
     });
     zOptionsHtml += `</optgroup>`;
     if (zFeatCols.length > 0) {
         zOptionsHtml += `<optgroup label="Features / Priors">`;
         zFeatCols.forEach(f => {
-            zOptionsHtml += `<option value="${f}" ${f === zSelected ? 'selected' : ''}>${f}</option>`;
+            zOptionsHtml += surfaceOption(f, zSelected);
         });
         zOptionsHtml += `</optgroup>`;
     }
@@ -2494,13 +2611,13 @@ function renderTBOSurfaceControls() {
         <div class="tweak-item">
             <label>X-Axis Feature (numerical):</label>
             <select id="tbo-surf-x" style="width: 100%;">
-                ${numFeatCols.map(f => `<option value="${f}" ${f === xSelected ? 'selected' : ''}>${f}</option>`).join('')}
+                ${numFeatCols.map(f => surfaceOption(f, xSelected)).join('')}
             </select>
         </div>
         <div class="tweak-item">
             <label>Y-Axis Feature (numerical):</label>
             <select id="tbo-surf-y" style="width: 100%;">
-                ${numFeatCols.map(f => `<option value="${f}" ${f === ySelected ? 'selected' : ''}>${f}</option>`).join('')}
+                ${numFeatCols.map(f => surfaceOption(f, ySelected)).join('')}
             </select>
         </div>
         <div class="tweak-item">
@@ -2512,7 +2629,7 @@ function renderTBOSurfaceControls() {
         <div class="tweak-item">
             <label>Surface Color (Objective):</label>
             <select id="tbo-surf-color" style="width: 100%;">
-                ${objCols.map(o => `<option value="${o}" ${o === colorSelected ? 'selected' : ''}>${o}</option>`).join('')}
+                ${objCols.map(o => surfaceOption(o, colorSelected)).join('')}
             </select>
         </div>
         <div class="tweak-item">
@@ -2539,10 +2656,10 @@ function renderTBOSurfaceControls() {
     controls.style.display = 'grid';
 
     document.getElementById('tbo-surf-update-btn')?.addEventListener('click', updateTBOSurfacePlot);
-    document.getElementById('tbo-surf-x')?.addEventListener('change', () => { renderTBOSurfaceControls(); updateTBOSurfacePlot(); });
-    document.getElementById('tbo-surf-y')?.addEventListener('change', () => { renderTBOSurfaceControls(); updateTBOSurfacePlot(); });
-    document.getElementById('tbo-surf-z')?.addEventListener('change', updateTBOSurfacePlot);
-    document.getElementById('tbo-surf-color')?.addEventListener('change', updateTBOSurfacePlot);
+    document.getElementById('tbo-surf-x')?.addEventListener('change', renderTBOVisualization);
+    document.getElementById('tbo-surf-y')?.addEventListener('change', renderTBOVisualization);
+    document.getElementById('tbo-surf-z')?.addEventListener('change', scheduleTBOSurfaceFit);
+    document.getElementById('tbo-surf-color')?.addEventListener('change', scheduleTBOSurfaceFit);
     return true;
 }
 
@@ -2554,36 +2671,30 @@ function setTBOPlotCancelEnabled(enabled) {
 }
 
 async function cancelActiveTBOPlot({ showMessage = false } = {}) {
-    if (showMessage) surfaceCsv.invalidate();
-    const controller = window.tboSurfaceAbortController;
-    const jobId = activeTBOSurfaceJobId;
-    window.tboPlotRequestVersion = (window.tboPlotRequestVersion || 0) + 1;
-    if (controller) controller.abort();
-    window.tboSurfaceAbortController = null;
+    const request = activeSurfaceRequest;
+    if (!request) return;
+    const isCurrent = showMessage ? surfaceCsv.begin() : null;
+    const plot = showMessage && document.getElementById(`tbo-${document.getElementById('tbo-vis-type-select').value}-plot`);
+    if (plot) plot.textContent = 'Stopping plot calculation…';
     setTBOPlotCancelEnabled(false);
-    if (showMessage) {
-        const plot = document.getElementById('tbo-vis-type-select')?.value === 'surface'
-            ? document.getElementById('tbo-surface-plot')
-            : document.getElementById('tbo-contour-plot');
-        if (plot) plot.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#64748b;font-style:italic;">Stopping plot calculation…</div>';
+    if (!request.cancellation) {
+        // A submitted job can already occupy the worker before its ID arrives.
+        // Keep the submission alive long enough to cancel that exact server job.
+        request.cancellation = request.submitted.then(async jobId => {
+            // The server allows up to five minutes for a cancelling worker to
+            // release capacity. Do not submit its successor into an occupied slot.
+            if (jobId) {
+                const status = await cancelBackgroundJob(jobId, { waitForTerminal: true, timeoutMilliseconds: 310000 });
+                // Normal polling observes the terminal state. Abort the client poll
+                // separately only when the cancellation request itself lost contact.
+                if (!status || status.status === 'cancelling') request.controller.abort();
+            }
+        }).finally(() => {
+            if (activeSurfaceRequest === request) activeSurfaceRequest = null;
+        });
     }
-    if (jobId && !activeTBOSurfaceCancellation) {
-        const cancellation = cancelBackgroundJob(jobId, { waitForTerminal: true })
-            .finally(() => {
-                if (activeTBOSurfaceCancellation === cancellation) {
-                    activeTBOSurfaceCancellation = null;
-                    if (activeTBOSurfaceJobId === jobId) activeTBOSurfaceJobId = null;
-                }
-            });
-        activeTBOSurfaceCancellation = cancellation;
-    }
-    if (activeTBOSurfaceCancellation) await activeTBOSurfaceCancellation;
-    if (showMessage) {
-        const plot = document.getElementById('tbo-vis-type-select')?.value === 'surface'
-            ? document.getElementById('tbo-surface-plot')
-            : document.getElementById('tbo-contour-plot');
-        if (plot) plot.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#64748b;font-style:italic;">Plot calculation cancelled.</div>';
-    }
+    await request.cancellation;
+    if (plot && isCurrent() && window.currentModule === 'tbo') plot.textContent = 'Plot calculation cancelled.';
 }
 
 function buildTBOSurfaceFeatures() {
@@ -2627,38 +2738,38 @@ function renderTBOPriorPlotPrerequisite(controls, plotContainer, plotName) {
     }
 }
 
-async function calculateTBOPlot(payload, plotContainer, message) {
+async function calculateTBOPlot(payload, plotContainer, message, isCurrent) {
+    const initialStatus = activeSurfaceRequest ? 'Waiting for the previous plot calculation to stop…' : message;
+    plotContainer.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:300px;color:#64748b;gap:0.75rem;"><div class="spinner" style="width:24px;height:24px;margin:0;"></div><span>${initialStatus}</span></div>`;
     await cancelActiveTBOPlot();
+    // More edits or a module switch can arrive while the previous server job stops.
+    if (!isCurrent() || window.currentModule !== 'tbo') return null;
+    if (surfaceWorkerBusy()) { deferSurfaceFit(); return null; }
     const controller = new AbortController();
-    const version = (window.tboPlotRequestVersion || 0) + 1;
-    window.tboPlotRequestVersion = version;
-    window.tboSurfaceAbortController = controller;
-    let jobId = null;
+    let recordSubmission;
+    const submitted = new Promise(resolve => { recordSubmission = resolve; });
+    const request = {controller, submitted, cancellation: null};
+    activeSurfaceRequest = request;
+    plotContainer.querySelector('span').textContent = message;
     setTBOPlotCancelEnabled(false);
-    plotContainer.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:300px;color:#64748b;gap:0.75rem;"><div class="spinner" style="width:24px;height:24px;margin:0;"></div><span>${message}</span></div>`;
 
     try {
         const completed = await submitAndPollJob('/transfer_surface_submit', payload, {
             signal: controller.signal,
-            onProgress: (status, submittedJobId) => {
-                jobId = submittedJobId;
-                if (version !== window.tboPlotRequestVersion) {
-                    cancelBackgroundJob(submittedJobId);
-                    return;
-                }
-                activeTBOSurfaceJobId = submittedJobId;
+            onSubmitted: recordSubmission,
+            onProgress: status => {
+                if (!isCurrent() || request.cancellation) return;
                 setTBOPlotCancelEnabled(true);
                 if (status.phase) {
                     plotContainer.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:300px;color:#64748b;gap:0.75rem;"><div class="spinner" style="width:24px;height:24px;margin:0;"></div><span>${status.phase}…</span></div>`;
                 }
             }
         });
-        return version === window.tboPlotRequestVersion ? completed.result : null;
+        return isCurrent() && !request.cancellation ? completed.result : null;
     } finally {
-        if (controller.signal.aborted) await cancelBackgroundJob(jobId);
-        if (window.tboSurfaceAbortController === controller) {
-            window.tboSurfaceAbortController = null;
-            activeTBOSurfaceJobId = null;
+        recordSubmission(null); // Release a pending cancellation if submission failed.
+        if (activeSurfaceRequest === request && !request.cancellation) {
+            activeSurfaceRequest = null;
             setTBOPlotCancelEnabled(false);
         }
     }
@@ -2718,6 +2829,10 @@ function buildTBOExperimentTraces(result, threeDimensional) {
 }
 
 async function updateTBOContourPlot() {
+    clearTimeout(surfaceRefreshTimer);
+    surfaceRefreshTimer = null;
+    if (surfaceWorkerBusy()) { deferSurfaceFit(); return; }
+    surfaceFitDeferred = false;
     const isCurrent = surfaceCsv.begin();
     const xFeat = document.getElementById('tbo-contour-x')?.value;
     const yFeat = document.getElementById('tbo-contour-y')?.value;
@@ -2760,7 +2875,7 @@ async function updateTBOContourPlot() {
     };
 
     try {
-        const result = await calculateTBOPlot(payload, plotContainer, 'Computing response surface');
+        const result = await calculateTBOPlot(payload, plotContainer, 'Computing response surface', isCurrent);
         if (!result || !isCurrent()) return;
         const contourTrace = {
             x: result.x,
@@ -2792,6 +2907,10 @@ async function updateTBOContourPlot() {
 }
 
 async function updateTBOSurfacePlot() {
+    clearTimeout(surfaceRefreshTimer);
+    surfaceRefreshTimer = null;
+    if (surfaceWorkerBusy()) { deferSurfaceFit(); return; }
+    surfaceFitDeferred = false;
     const isCurrent = surfaceCsv.begin();
     const xFeat = document.getElementById('tbo-surf-x')?.value;
     const yFeat = document.getElementById('tbo-surf-y')?.value;
@@ -2840,7 +2959,7 @@ async function updateTBOSurfacePlot() {
     };
 
     try {
-        const result = await calculateTBOPlot(payload, plotContainer, 'Generating 3D response surface');
+        const result = await calculateTBOPlot(payload, plotContainer, 'Generating 3D response surface', isCurrent);
         if (!result || !isCurrent()) return;
         const surfaceTrace = {
             x: result.x,

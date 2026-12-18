@@ -2,6 +2,7 @@
 
 import { cancelBackgroundJob } from '../utils.js';
 import { renderDoEResults } from './doe.js';
+import { yieldTBOSurfaceWorker } from './tbo.js';
 import { buildAutoOptimizerPayload, submitAutoOptimization } from './auto_optimizer.js';
 import {
     newCampaignId, buildProposalRows, mergeProposalResults,
@@ -401,6 +402,11 @@ async function runOptimizer(current) {
             throw new Error('The active optimizer setup changed during the campaign.');
         }
         setState('optimizing');
+        if (current.optimizer === 'tbo') {
+            // A chart fit may still be releasing the Space's analysis worker.
+            await yieldTBOSurfaceWorker();
+            if (campaign !== current || !current.active) return;
+        }
         const adapter = buildAutoOptimizerPayload(current.optimizer);
         const controller = new AbortController();
         current.controller = controller;

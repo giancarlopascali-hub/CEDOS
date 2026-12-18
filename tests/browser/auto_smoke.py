@@ -54,14 +54,15 @@ def make_page(browser):
 
 def configure_existing_data(page, transfer=False):
     page.evaluate("""transfer => {
-        window.currentColumns = transfer ? ['x', 'source', 'y'] : ['x', 'y'];
+        window.currentColumns = transfer ? ['x', 'z', 'source', 'y'] : ['x', 'y'];
         window.currentData = transfer
-            ? [[1, 'A', 1], [2, 'A', 2], [3, 'A', 3]]
+            ? [[1, 2, 'A', 1], [2, 1, 'A', 2], [3, 4, 'A', 3]]
             : [[1, 1], [2, 2], [3, 3]];
         window.columnRoles = transfer
-            ? {x:'feature', source:'prior', y:'objective'}
+            ? {x:'feature', z:'feature', source:'prior', y:'objective'}
             : {x:'feature', y:'objective'};
         window.boFeatureConfigs = {x: {type:'continuous', range:'0,10', included:true}};
+        if (transfer) window.boFeatureConfigs.z = {type:'continuous', range:'0,10', included:true};
         window.saFeatureConfigs = {x: {type:'continuous', included:true}};
         window.objectiveConfigs = {y: {
             name:'y', type:'maximize', target:'', importance:100, included:true
@@ -76,18 +77,66 @@ def configure_existing_data(page, transfer=False):
     }""", transfer)
 
 
-def start_direct_optimizer(page):
+def hold_transfer_surface(page):
+    # Keep the server worker occupied until the test acknowledges cancellation.
+    # This separates the end of the browser request from the end of the fit.
+    page.evaluate("""() => {
+        const original = window.fetch;
+        const job = window.autoSmokeSurface = {submitted: 0, optimizerCalls: 0, overlaps: 0};
+        const reply = body => new Response(JSON.stringify(body), {headers: {'Content-Type':'application/json'}});
+        window.fetch = (url, options) => {
+            if (url === '/transfer_surface_submit') {
+                job.submitted++;
+                return Promise.resolve(reply({job_id:'auto-surface',status:'queued'}));
+            }
+            if (url === '/job_cancel/auto-surface') {
+                job.cancelling = true;
+                return Promise.resolve(reply({status:'cancelling'}));
+            }
+            if (url === '/job_status/auto-surface') {
+                if (job.cancelling && !job.released) {
+                    return new Promise(resolve => {
+                        job.release = () => {
+                            job.released = true;
+                            resolve(reply({status:'cancelled'}));
+                        };
+                    });
+                }
+                return Promise.resolve(reply({status:job.released ? 'cancelled' : 'running'}));
+            }
+            if (url === '/transfer_optimize_submit') {
+                job.optimizerCalls++;
+                if (!job.released) job.overlaps++;
+            }
+            return original(url, options);
+        };
+    }""")
+    page.locator('#tbo-vis-type-select').select_option('contour')
+    page.wait_for_function('window.autoSmokeSurface.submitted === 1')
+
+
+def start_direct_optimizer(page, pending_surface=False):
     page.locator('.module-btn[data-module="auto"]').click()
     page.locator('#check-imex-started').check()
     page.locator('#auto-select-bo').click()
     page.locator('.module-btn[data-module="auto"]').click()
     page.locator('#auto-goto-bo').click()
+    if pending_surface:
+        hold_transfer_surface(page)
     page.locator('.module-btn[data-module="auto"]').click()
     page.locator('#auto-stop-type').select_option('iterations')
     page.locator('#auto-stop-value').fill('1')
     assert page.locator('#execute-autobo-btn').is_visible()
     page.locator('#execute-autobo-btn').click()
+    if pending_surface:
+        page.wait_for_function("""() => window.autoSmokeSurface.release &&
+            (window.cedos.campaignState === 'optimizing' || window.autoSmokeSurface.overlaps)""")
+        assert page.evaluate('window.autoSmokeSurface.optimizerCalls') == 0
+        page.evaluate('window.autoSmokeSurface.release()')
     page.wait_for_function("window.cedos.campaignState === 'awaiting_hardware'", timeout=30000)
+    if pending_surface:
+        assert page.evaluate('window.autoSmokeSurface.optimizerCalls') == 1
+        assert page.evaluate('window.autoSmokeSurface.overlaps') == 0
 
 
 def send_hardware_result(page, measured=42):
@@ -130,7 +179,7 @@ def run_direct(browser, transfer=False):
         assert page.locator(f'#{module}-setup-download-btn').count() == 1
         assert page.locator(f'#{module}-setup-upload-btn').count() == 1
     configure_existing_data(page, transfer)
-    start_direct_optimizer(page)
+    start_direct_optimizer(page, pending_surface=transfer)
     proposal = send_hardware_result(page)
     assert proposal['optimizer'] == ('tbo' if transfer else 'bo')
     if transfer:

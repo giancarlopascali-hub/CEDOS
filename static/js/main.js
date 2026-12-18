@@ -7,7 +7,7 @@ import { abortBO, renderBOSetup, runBO, runBOEstimate, renderBOVisualization, re
 import { renderSASetup, runSA, runEstimate, exportSAReport, abortSA } from './modules/sa.js';
 import { updateAllConstraintsDropdowns } from './modules/constraints.js';
 import { initSetupCSV } from './modules/setup_csv.js';
-import { renderTBOSetup, runTransferBO, runTransferBOEstimate, initTBOVisualizationDropdown, renderTBOVisualization, initTBOButtons, resetTBOState, invalidateTBOResults } from './modules/tbo.js';
+import { renderTBOSetup, runTransferBO, runTransferBOEstimate, renderTBOVisualization, stopTBOSurfaceRefresh, initTBOButtons, resetTBOState, invalidateTBOResults } from './modules/tbo.js';
 import { initAutoModule } from './modules/auto.js';
 
 export { detectColumnIsNumeric };
@@ -35,8 +35,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('cedos:dataset-changed', event => {
         resetTBOState();
         renderMainTable();
-        // Auto updates the shared rows without using the manual edit handlers.
-        if (event.detail?.reason?.startsWith('Auto ')) refreshActiveObjectiveTrend();
+        scheduleTBOTrendRefresh();
+        if (event.detail?.reason?.startsWith('Auto ') && window.currentModule === 'bo'
+            && document.getElementById('bo-vis-type-select')?.value === 'trend') renderBOVisualization();
     });
     document.addEventListener('cedos:config-changed', event => {
         const reason = event.detail?.reason;
@@ -50,10 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
             && ['Manual setup changed', 'Manual setup rows changed', 'Setup CSV imported'].includes(reason)) {
             renderBOVisualization({ recalculateSurface: false });
         }
-        if (window.currentModule === 'tbo'
-            && ['Manual setup changed', 'Manual setup rows changed', 'Setup CSV imported'].includes(reason)) {
-            refreshActiveObjectiveTrend();
-        }
+        scheduleTBOTrendRefresh();
     });
     document.addEventListener('cedos:campaign-state', () => renderMainTable());
     initModuleSwitcher();
@@ -246,18 +244,21 @@ export function switchModule(module) {
 }
 window.switchModule = switchModule;
 
-function refreshActiveObjectiveTrend() {
-    if (!window.currentData?.length) return;
-    // Updating measured history needs no contour/surface model calculation.
-    if (window.currentModule === 'bo' && document.getElementById('bo-vis-type-select')?.value === 'trend') {
-        renderBOVisualization();
-    } else if (window.currentModule === 'tbo' && document.getElementById('tbo-vis-type-select')?.value === 'trend') {
-        renderTBOVisualization();
-    }
+let tboTrendRefresh;
+function scheduleTBOTrendRefresh() {
+    const isTrendActive = () => window.currentModule === 'tbo' && window.currentData?.length
+        && document.getElementById('tbo-vis-type-select')?.value === 'trend';
+    clearTimeout(tboTrendRefresh);
+    if (!isTrendActive()) return;
+    // Native input capture can invalidate before the control's own handler stores its value.
+    tboTrendRefresh = setTimeout(() => {
+        if (isTrendActive()) renderTBOVisualization();
+    }, 0);
 }
 
 function renderModule(module) {
     console.log(`Switching to module: ${module}`);
+    if (module !== 'tbo') stopTBOSurfaceRefresh();
 
     document.querySelectorAll('.module-btn').forEach(b => b.classList.toggle('active', b.dataset.module === module));
     document.querySelectorAll('.module-view').forEach(v => v.classList.toggle('hidden', v.id !== `${module}-module`));
@@ -371,7 +372,6 @@ async function handleFiles(files) {
         renderSetup();
         document.getElementById('data-section').classList.remove('hidden');
         if (window.currentModule === 'bo') renderTrendPlot();
-        if (window.currentModule === 'tbo') renderTBOVisualization();
     } catch (err) {
         alert('Error loading file: ' + err.message);
     }
@@ -422,10 +422,13 @@ window.updateCellData = (rowIdx, colIdx, value) => {
     window.currentData[rowIdx][colIdx] = value;
     cedos.notifyDatasetMutation('Dataset cell edited');
     if (window.currentModule === 'bo') renderTrendPlot();
-    if (window.currentModule === 'tbo') renderTBOVisualization();
 };
 
 async function detectPriorType(colName) {
+    const prior = window.priorConfigs?.[colName];
+    if (!prior || window.columnRoles[colName] !== 'prior') return;
+    const { col_type: initialType, target_value: initialTarget } = prior;
+    const datasetRevision = cedos.datasetRevision;
     try {
         const response = await fetch('/detect_prior_types', {
             method: 'POST',
@@ -437,14 +440,14 @@ async function detectPriorType(colName) {
             })
         });
         const d = await response.json();
-        if (d.types && d.types[colName]) {
-            if (window.priorConfigs[colName]) {
-                window.priorConfigs[colName].col_type = d.types[colName];
-            }
-            if (window.currentModule === 'tbo') {
-                renderTBOSetup();
-            }
-        }
+        const detected = d.types?.[colName];
+        if (!response.ok || !detected || detected === initialType || !cedos.canEditSetup('tbo')
+            || cedos.datasetRevision !== datasetRevision || window.columnRoles[colName] !== 'prior'
+            || window.priorConfigs[colName] !== prior || prior.col_type !== initialType
+            || prior.target_value !== initialTarget) return;
+        prior.col_type = detected;
+        if (window.currentModule === 'tbo') renderTBOSetup();
+        cedos.notifyConfigMutation('Prior type detected');
     } catch (e) {
         console.error('Error detecting prior type:', e);
     }
@@ -492,7 +495,6 @@ window.toggleColumnRole = (colName) => {
                 is_new_level: false
             };
         }
-        detectPriorType(colName);
     }
 
     const activeObjs = window.currentColumns.filter(c => window.columnRoles[c] === 'objective');
@@ -510,7 +512,7 @@ window.toggleColumnRole = (colName) => {
     renderMainTable();
     renderSetup();
     if (window.currentModule === 'bo') renderTrendPlot();
-    if (window.currentModule === 'tbo') renderTBOVisualization();
+    if (newRole === 'prior') void detectPriorType(colName);
 };
 
 export function renderSetup() {

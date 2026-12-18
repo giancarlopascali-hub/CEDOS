@@ -111,7 +111,13 @@ def check_raw_views(page, module):
         assert best["line"]["dash"] == "solid" and best["line"]["shape"] == "hv"
     select_view(page,module,"objective:Max")
     page.locator(f'.tab-btn[data-tab="{module}-objectives-tab"]').click()
-    page.locator(f'.{prefix}-type[data-col="Max"]').select_option("minimize")
+    goal = page.locator(f'.{prefix}-type[data-col="Max"]')
+    if module == "tbo":
+        # Native input events checkpoint microtasks between capture and target handlers.
+        goal.press("ArrowDown")
+        assert goal.input_value() == "minimize"
+    else:
+        goal.select_option("minimize")
     wait_series(page,module,"Max",RAW_X,[3,1,1,1,1,1,1],"best-so-far")
     page.locator(f'.{prefix}-type[data-col="Max"]').select_option("maximize")
     wait_series(page,module,"Max",RAW_X,[3,3,7,7,7,100,200],"best-so-far")
@@ -306,6 +312,59 @@ def check_stale_scope_response(page, expected):
     wait_series(page,"tbo",GLOBAL,RAW_X,expected)
 
 
+def check_late_prior_detection(page):
+    print("Checking Prior type detection and a newer manual edit on the same TransBO tab", flush=True)
+    set_fixture(page)
+    page.locator("#cedos-transbo-toggle").check()
+    page.locator("#tbo-trend-scope-select").select_option("matches")
+    # Let the categorical preview finish before releasing automatic detection.
+    # Only type detection is delayed; all scope requests use the running backend.
+    page.evaluate("""() => {
+        const original = window.fetch;
+        window.__restoreDetection = () => { window.fetch = original; };
+        window.fetch = (input, init) => String(input).endsWith('/detect_prior_types')
+            ? Promise.resolve({ok: true, json: () => new Promise(resolve => {
+                window.__releaseDetection = type => resolve({types: {Batch: type}});
+            })}) : original(input, init);
+    }""")
+
+    def scope_for(kind):
+        def matches(response):
+            if not response.url.endswith("/transfer_trend_scope"):
+                return False
+            priors = response.request.post_data_json.get("priors", [])
+            return any(p["name"] == "Batch" and p["col_type"] == kind for p in priors)
+        return matches
+
+    def release(kind):
+        page.evaluate("""async kind => {
+            window.__releaseDetection(kind);
+            delete window.__releaseDetection;
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }""", kind)
+
+    batch_role = page.locator("#main-table-head th:nth-child(2) .type-toggle")
+    with page.expect_response(scope_for("categorical")):
+        batch_role.click()  # Feature → Objective.
+        batch_role.click()  # Objective → Prior.
+    with page.expect_response(scope_for("numerical")):
+        release("numerical")
+    assert page.locator('.tbo-prior-type-override[data-col="Batch"]').input_value() == "numerical"
+
+    with page.expect_response(scope_for("categorical")):
+        for _ in range(3):  # Prior → Feature → Objective → fresh Prior.
+            batch_role.click()
+    page.locator('[data-tab="tbo-priors-tab"]').click()
+    prior_type = page.locator('.tbo-prior-type-override[data-col="Batch"]')
+    prior_type.select_option("numerical")
+    target = page.locator('.tbo-prior-num-target[data-col="Batch"]')
+    target.fill("12")
+    target.press("Tab")
+    release("categorical")
+    assert prior_type.input_value() == "numerical" and target.input_value() == "12"
+    page.evaluate("window.__restoreDetection()")
+
+
 def main():
     OUTPUT.mkdir(parents=True,exist_ok=True)
     fixture = ROOT / ".local" / "sa-report-smoke" / "plotly-2.24.1.min.js"
@@ -338,6 +397,7 @@ def main():
             check_global_and_auto(page)
             check_transbo_scope(page)
             check_raw_views(page,"tbo")
+            check_late_prior_detection(page)
             assert not errors,errors
             print("Objective trends, fixed Global Success, Prior scopes, PNG and CSV downloads verified.")
         finally:

@@ -15,6 +15,84 @@ def read_csv(page, selector):
         return list(csv.DictReader(handle))
 
 
+def hold_surface_submission(page):
+    # The server accepted a surface, but its acknowledgement hasn't reached the UI.
+    # A replacement must wait until that job can be cancelled by its server ID.
+    page.evaluate("""() => {
+        const fetch = window.fetch;
+        delete window.releaseSurfaceSubmit;
+        window.fetch = async (url, options) => {
+            if (!String(url).endsWith('/transfer_surface_submit')) return fetch(url, options);
+            window.fetch = fetch;
+            const response = await fetch(url, options);
+            return new Promise(resolve => { window.releaseSurfaceSubmit = () => resolve(response); });
+        };
+    }""")
+
+
+def check_superseded_submission(page, requests):
+    hold_surface_submission(page)
+    cancelled = []
+    def cancel(route):
+        cancelled.append(route.request.url.split('/')[-1])
+        route.fulfill(json={"status": "cancelled"})
+    page.route("**/job_cancel/surface-export-*", cancel)
+    before = len(requests)
+    page.locator("#tbo-surf-res").select_option("20")
+    page.wait_for_function("typeof window.releaseSurfaceSubmit === 'function'")
+    fixed = page.locator(".tbo-surf-fixed[data-feat=extra]")
+    fixed.fill("16")
+    fixed.fill("17")
+    page.wait_for_timeout(600)
+    assert len(requests) == before + 1
+    page.evaluate("window.releaseSurfaceSubmit()")
+    expect(page.locator("#tbo-surface-csv")).to_be_enabled(timeout=30000)
+    assert cancelled == [f"surface-export-{before}"], cancelled
+    assert len(requests) == before + 2
+    latest = requests[f"surface-export-{before + 1}"]
+    assert latest["resolution"] == 20 and latest["fixed_values"]["extra"] == 17
+    assert fixed.evaluate("el => el === document.activeElement")
+    fixed.press("Tab")
+    page.wait_for_timeout(600)
+    assert len(requests) == before + 2
+
+
+def check_manual_priority(page, requests):
+    for action, endpoint in [('run', 'transfer_optimize_submit'), ('estimate', 'transfer_estimate_submit')]:
+        order = []
+        def cancel(route):
+            order.append('cancel')
+            route.fulfill(json={"status": "cancelled"})
+        def submit(route):
+            order.append('submit')
+            route.fulfill(status=202, json={'job_id': 'priority-manual', 'status': 'queued'})
+        page.route("**/job_cancel/surface-export-*", cancel)
+        page.route('**/' + endpoint, submit)
+        page.route('**/job_status/priority-manual', lambda route: route.fulfill(json={
+            'status': 'completed', 'result': {'exhausted': True, 'results': {}}
+        }))
+        hold_surface_submission(page)
+        before = len(requests)
+        page.locator("#tbo-surf-update-btn").click()
+        page.wait_for_function("typeof window.releaseSurfaceSubmit === 'function'")
+        if action == 'run':
+            page.locator('#tbo-run-btn').click()
+        else:
+            page.evaluate("""async () => {
+                const {runTransferBOEstimate} = await import('/static/js/modules/tbo.js');
+                void runTransferBOEstimate();
+            }""")
+        page.wait_for_timeout(400)
+        assert not order, order
+        page.evaluate("window.releaseSurfaceSubmit()")
+        expect(page.locator("#tbo-surface-csv")).to_be_enabled(timeout=30000)
+        assert order == ['cancel', 'submit'], order
+        assert len(requests) == before + 2
+        page.unroute("**/job_cancel/surface-export-*", cancel)
+        page.unroute('**/' + endpoint, submit)
+        page.unroute('**/job_status/priority-manual')
+
+
 def run(base):
     with sync_playwright() as playwright:
         chrome = Path(os.environ.get("PROGRAMFILES", "")) / "Google/Chrome/Application/chrome.exe"
@@ -94,6 +172,9 @@ def run(base):
                 page.evaluate("""id => Plotly.restyle(id, {visible:'legendonly'}, [2])""", f"{module}-{view}-plot")
                 visible = read_csv(page, f"#{module}-surface-csv")
                 assert [r["Experiment ID"] for r in visible if r["Record type"] == "Experiment"] == ["1"]
+            if module == "tbo":
+                check_superseded_submission(page, requests)
+                check_manual_priority(page, requests)
             select.select_option("trend")
             expect(button).to_be_hidden()
 
