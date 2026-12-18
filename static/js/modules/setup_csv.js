@@ -1,4 +1,5 @@
 import { parseCategoricalChoices } from '../utils.js';
+import { columnRoleForModule } from '../cedos.js';
 import { renderBOSetup } from './bo.js';
 import { renderSASetup } from './sa.js';
 import {
@@ -133,7 +134,7 @@ function restoreDataBacked(module, setup) {
     const saFeatures = { ...window.saFeatureConfigs };
     const objectives = { ...window.objectiveConfigs };
     for (const feature of setup.features) {
-        roles[feature.name] = 'feature';
+        if (module !== 'sa' || roles[feature.name] !== 'prior') roles[feature.name] = 'feature';
         if (module === 'bo' || module === 'tbo') {
             const previous = boFeatures[feature.name] || {};
             const range = feature.range || (previous.type === feature.type ? previous.range : '') || '';
@@ -149,6 +150,7 @@ function restoreDataBacked(module, setup) {
         delete objectives[feature.name];
     }
     for (const objective of setup.objectives) {
+        if (roles[objective.name] === 'prior') delete window.priorConfigs[objective.name];
         roles[objective.name] = 'objective';
         objectives[objective.name] = { ...objective };
         delete boFeatures[objective.name];
@@ -158,6 +160,10 @@ function restoreDataBacked(module, setup) {
     window.boFeatureConfigs = boFeatures;
     window.saFeatureConfigs = saFeatures;
     window.objectiveConfigs = objectives;
+    renderDataBackedSetup(module);
+}
+
+function renderDataBackedSetup(module) {
     window.renderMainTable?.();
     if (module === 'tbo') {
         // Repaint only Features and Objectives. Prior Targets are outside this file.
@@ -279,9 +285,19 @@ async function uploadSetup(module, file) {
             window.saFeatureConfigs = previousSA;
             window.objectiveConfigs = previousObjectives;
             window.priorConfigs = previousPriors;
-            if (shell) shell.pauseTracking(() => applySetup(module, previous));
-            else applySetup(module, previous);
+            const restore = () => {
+                if (module === 'doe') restoreDoE(previous);
+                else renderDataBackedSetup(module);
+                restoreConstraints(module, previous);
+            };
+            if (shell) shell.pauseTracking(restore);
+            else restore();
             throw error;
+        }
+        if (module !== 'doe') {
+            for (const column of columns) {
+                if (window.columnRoles[column] !== previousRoles[column]) shell?.noteExplicitRoleChange(column);
+            }
         }
         shell?.notifyConfigMutation('Setup CSV imported');
         if (module !== 'doe') {
@@ -294,7 +310,8 @@ async function uploadSetup(module, file) {
         const sideEffect = module === 'doe'
             ? 'DoE setup rows were replaced.'
             : `${preview.retained.length ? `Retained ${preview.retained.length} omitted existing setup rows. ` : ''}Shared dataset roles and objective settings refreshed across BO, TransBO and SA.`;
-        const summary = `Applied ${setup.features.length} features and ${setup.objectives.length} objectives to ${module.toUpperCase()}. ${sideEffect} Dataset rows, Prior Targets and optimizer tweaks were unchanged.`;
+        const removal = preview.removedPriors.length ? ` Cleared TransBO Prior Targets for ${preview.removedPriors.join(', ')}.` : '';
+        const summary = `Applied ${setup.features.length} features and ${setup.objectives.length} objectives to ${module.toUpperCase()}. ${sideEffect}${removal}`;
         setStatus(module, setup.warnings?.length ? `${summary} Warnings: ${setup.warnings.join(' ')}` : summary);
     } catch (error) {
         setStatus(module, `Could not upload setup: ${error.message}`, true);
@@ -312,8 +329,9 @@ function assertImportCurrent(module, columns, revision) {
 }
 
 function validateImportConflicts(module, setup) {
-    const protectedNames = [...setup.features, ...setup.objectives]
-        .map(item => item.name).filter(name => window.columnRoles[name] === 'prior');
+    const protectedNames = module === 'bo' || module === 'tbo'
+        ? [...setup.features, ...setup.objectives].map(item => item.name).filter(name => window.columnRoles[name] === 'prior')
+        : [];
     if (protectedNames.length) {
         throw new Error(`These columns are Prior Targets and cannot be changed by a Setup CSV: ${protectedNames.join(', ')}. Change their roles explicitly in the main dataset first.`);
     }
@@ -326,21 +344,31 @@ export function buildImportPreview(module, setup) {
     const imported = [...setup.features, ...setup.objectives].map(item => item.name);
     const retained = module === 'doe' ? [] : [...collectSetup(module).features, ...collectSetup(module).objectives]
         .map(item => item.name).filter(name => name && !imported.includes(name));
-    const roleChanges = module === 'doe' ? [] : [
-        ...setup.features.filter(item => window.columnRoles[item.name] !== 'feature')
-            .map(item => `${item.name}: ${window.columnRoles[item.name] || 'unselected'} → feature`),
-        ...setup.objectives.filter(item => window.columnRoles[item.name] !== 'objective')
-            .map(item => `${item.name}: ${window.columnRoles[item.name] || 'unselected'} → objective`),
-    ];
-    return { source: setup.source_module, destination: module, imported, retained, roleChanges,
+    const roleChanges = [];
+    const removedPriors = [];
+    if (module !== 'doe') {
+        for (const [role, items] of [['feature', setup.features], ['objective', setup.objectives]]) {
+            for (const { name } of items) {
+                const current = columnRoleForModule(name, module);
+                if (current !== role) roleChanges.push(`${name}: ${current || 'unselected'} → ${role}`);
+                if (role === 'objective' && (window.columnRoles[name] === 'prior' || window.cedos?.hasSuspendedPrior(name))) {
+                    removedPriors.push(name);
+                }
+            }
+        }
+    }
+    return { source: setup.source_module, destination: module, imported, retained, roleChanges, removedPriors,
         warnings: setup.warnings || [], features: setup.features.length, objectives: setup.objectives.length };
 }
 
 function confirmSetupImport(preview) {
     const dialog = document.getElementById('setup-import-dialog');
     const content = document.getElementById('setup-import-preview');
+    const priorNotice = preview.removedPriors.length
+        ? `Applying this setup will remove the TransBO Prior Target for each column assigned to Objectives: ${preview.removedPriors.join(', ')}.`
+        : '';
     if (!dialog || !content || typeof dialog.showModal !== 'function') {
-        return Promise.resolve(confirm(`Apply ${preview.source?.toUpperCase() || 'unknown'} setup to ${preview.destination.toUpperCase()}?\nImported: ${preview.imported.join(', ')}\nRetained: ${preview.retained.join(', ') || 'none'}\nWarnings: ${preview.warnings.join(' ') || 'none'}\nDataset rows, Prior Targets and optimizer tweaks remain unchanged.`));
+        return Promise.resolve(confirm(`Apply ${preview.source?.toUpperCase() || 'unknown'} setup to ${preview.destination.toUpperCase()}?\nImported: ${preview.imported.join(', ')}\nRetained: ${preview.retained.join(', ') || 'none'}\nRole changes: ${preview.roleChanges.join(', ') || 'none'}\nWarnings: ${preview.warnings.join(' ') || 'none'}${priorNotice ? '\n' + priorNotice : ''}`));
     }
     content.replaceChildren();
     const paragraph = text => {
@@ -358,7 +386,8 @@ function confirmSetupImport(preview) {
     else list('Existing setup rows retained because they are omitted from this CSV', preview.retained);
     list('Dataset role changes', preview.roleChanges);
     list('Settings dropped or transformed', preview.warnings);
-    paragraph('Dataset rows and columns, TransBO Prior Targets, optimizer tweaks, and Auto stopping rules will not be changed. Shared roles and objective settings affect BO, TransBO and SA.');
+    if (priorNotice) paragraph(priorNotice);
+    if (preview.destination !== 'doe') paragraph('Shared roles and objective settings affect BO, TransBO and SA.');
     return new Promise(resolve => {
         const apply = document.getElementById('setup-import-apply');
         const cancel = document.getElementById('setup-import-cancel');

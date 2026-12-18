@@ -49,7 +49,7 @@ The server exposes `/health` and `/version` for a quick startup check. The local
 
 ## Manual workflow
 
-DoE, BO and SA appear initially. The TransBO toggle reveals TransBO and hides BO; turning it off restores BO. The Auto toggle reveals the campaign panel. DoE passes proposed conditions to the currently selected optimizer. BO or TransBO and SA work from the same main dataset. When TransBO is turned off, its `Prior` (`P`) columns become usable BO `Feature` (`F`) columns. Turning TransBO on again restores their Prior roles and targets if those columns' BO roles and feature settings were not edited.
+DoE, BO and SA appear initially. The TransBO toggle selects the active optimizer for both the DoE handoff and Auto campaigns. The Auto toggle reveals the campaign panel. BO, TransBO and SA share the main dataset. Only TransBO shows the `Prior` (`P`) role. SA treats each Prior column as an ordinary `Feature` (`F`) across the dataset. You can exclude it in SA or change its SA feature type and still return to the same Prior target in TransBO. Turning TransBO off also makes the column a BO feature. Turning it on again restores the Prior role and target if the column's shared role and BO feature settings are still intact.
 
 Each of DoE, BO, TransBO Features & Objectives, and SA can download and upload a **Setup CSV**. This file stores feature/objective settings and applicable constraints. It does not contain experimental dataset rows, measured results, TransBO Prior Targets, or optimizer tuning controls. Upload shows a preview and asks you to apply it. Cross-module conversions and retained settings are shown there. Dataset CSV and measured-results CSV are separate workflows.
 

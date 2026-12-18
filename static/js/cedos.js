@@ -4,16 +4,40 @@ import { detectColumnIsNumeric, formatCategoricalChoices, uniqueCategoricalChoic
 const TERMINAL_STATES = new Set(['idle', 'completed', 'cancelled', 'failed', 'exhausted']);
 const MODULES = new Set(['doe', 'bo', 'tbo', 'sa', 'auto']);
 
-function featureConfigFromPrior(column, priorConfig) {
+export function columnRoleForModule(column, module) {
+    // Keep the stored role available to TransBO, including when Auto runs it.
+    const role = window.columnRoles?.[column];
+    return role === 'prior' && module !== 'tbo' ? 'feature' : role;
+}
+
+function columnValues(column) {
     const index = (window.currentColumns || []).indexOf(column);
-    const values = index < 0 ? [] : (window.currentData || [])
+    return index < 0 ? [] : (window.currentData || [])
         .map(row => row[index]).filter(value => value !== null && value !== undefined && String(value).trim() !== '');
-    const declaredCategorical = [
-        'categorical', 'smiles', 'amino_acid_sequence', 'nucleotide_sequence'
-    ].includes(priorConfig?.col_type);
-    const numeric = !declaredCategorical &&
-        (priorConfig?.col_type === 'numerical' || detectColumnIsNumeric(values));
-    if (numeric) {
+}
+
+function priorFeatureType(column, prior, values) {
+    if (prior?.col_type === 'numerical') return 'continuous';
+    if (['categorical', 'smiles', 'amino_acid_sequence', 'nucleotide_sequence'].includes(prior?.col_type)) {
+        return 'categorical';
+    }
+    return detectColumnIsNumeric(values ?? columnValues(column)) ? 'continuous' : 'categorical';
+}
+
+export function saFeatureConfig(column) {
+    const settings = window.saFeatureConfigs?.[column];
+    const type = settings?.type ?? (window.columnRoles?.[column] === 'prior'
+        ? priorFeatureType(column, window.priorConfigs?.[column])
+        : window.boFeatureConfigs?.[column]?.type);
+    return {
+        type: type === 'discrete' || type === 'categorical' ? type : 'continuous',
+        included: settings?.included !== false,
+    };
+}
+
+function featureConfigFromPrior(column, priorConfig) {
+    const values = columnValues(column);
+    if (priorFeatureType(column, priorConfig, values) === 'continuous') {
         let minimum = Infinity;
         let maximum = -Infinity;
         for (const value of values) {
@@ -183,29 +207,26 @@ const cedos = {
         delete this._suspendedPriorRoles[column];
     },
 
+    hasSuspendedPrior(column) {
+        return Object.hasOwn(this._suspendedPriorRoles, column);
+    },
+
     _suspendPriorRolesForBO() {
         const converted = [];
         window.columnRoles ||= {};
         window.priorConfigs ||= {};
         window.boFeatureConfigs ||= {};
-        window.saFeatureConfigs ||= {};
         for (const column of window.currentColumns || []) {
             if (window.columnRoles[column] !== 'prior') continue;
             const prior = window.priorConfigs[column];
             const boFeature = featureConfigFromPrior(column, prior);
-            const saFeature = {
-                type: boFeature.type === 'categorical' ? 'categorical' : 'continuous',
-                included: true,
-            };
             this._suspendedPriorRoles[column] = {
                 schema: JSON.stringify(window.currentColumns),
                 prior: prior ? structuredClone(prior) : null,
                 boFeature: structuredClone(boFeature),
-                saFeature: structuredClone(saFeature),
             };
             window.columnRoles[column] = 'feature';
             window.boFeatureConfigs[column] = boFeature;
-            window.saFeatureConfigs[column] = saFeature;
             delete window.priorConfigs[column];
             converted.push(column);
         }
@@ -220,12 +241,10 @@ const cedos = {
             const unchanged = (window.currentColumns || []).includes(column)
                 && saved.schema === JSON.stringify(window.currentColumns)
                 && window.columnRoles?.[column] === 'feature'
-                && sameConfig(window.boFeatureConfigs?.[column], saved.boFeature)
-                && sameConfig(window.saFeatureConfigs?.[column], saved.saFeature);
+                && sameConfig(window.boFeatureConfigs?.[column], saved.boFeature);
             if (unchanged) {
                 window.columnRoles[column] = 'prior';
                 delete window.boFeatureConfigs[column];
-                delete window.saFeatureConfigs[column];
                 if (saved.prior) window.priorConfigs[column] = structuredClone(saved.prior);
                 restored.push(column);
             } else {

@@ -11,7 +11,7 @@ The standard BO engine, acquisition policy and browser recommendation helper wer
 | Area | Local change |
 |---|---|
 | Application entry | Register one Auto bridge beside the TransEDOS API; use CEDOS identity and a local port. |
-| Module shell | Add Auto and TransBO visibility toggles, one active optimizer, and revision-based invalidation of stale suggestions. Turning TransBO off converts P columns to F for BO; turning it back on restores untouched Prior roles and targets. |
+| Module shell | Add Auto and TransBO visibility toggles, one active optimizer, and revision-based invalidation of stale suggestions. Only TransBO displays P. SA treats Prior columns as ordinary features with independent analysis settings. Turning TransBO off converts P columns to F for BO. Turning it back on restores untouched Prior roles and targets. |
 | Setup CSV browser flow | Keep the common parser and schema; add preview, cross-module/prior guards, campaign timing guards, and cache invalidation. |
 | Auto orchestration | Support DoE start or direct active-optimizer start; dispatch BO/TransBO through their existing background-job APIs; merge identified measured results. |
 | IMEX exchange | Add a CEDOS-only folder client with proposal acknowledgment, row IDs, result retry and deduplication. The original AutoEDOS companion is not changed. |

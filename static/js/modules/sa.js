@@ -1,11 +1,13 @@
 import {
     safeJson,
+    escapeHtmlAttribute,
     exportCsvRows,
     wireSelectAll,
     rebalanceObjectiveConfigs,
     submitAndPollJob,
     cancelBackgroundJob
 } from '../utils.js';
+import { columnRoleForModule, saFeatureConfig } from '../cedos.js';
 
 function _downloadCSV(rows, name) {
     exportCsvRows(rows, name.replace(/[^a-zA-Z0-9_\-]/g, '_') + '.csv');
@@ -72,22 +74,26 @@ function downloadShapCsv(plot, objective, chart) {
     _downloadCSV(rows, `SA_SHAP_${objective}`);
 }
 
+function saFeatureColumns() {
+    return window.currentColumns.filter(col => columnRoleForModule(col, 'sa') === 'feature');
+}
+
 export function renderSASetup() {
     const list    = document.getElementById('sa-features-list');
     const objList = document.getElementById('sa-objectives-list');
 
     let featHtml = '';
-    window.currentColumns.filter(c => window.columnRoles[c] === 'feature').forEach(col => {
-        const defaultType = window.boFeatureConfigs?.[col]?.type || 'continuous';
-        const cfg = window.saFeatureConfigs[col] || { type: defaultType, included: true };
+    saFeatureColumns().forEach(col => {
+        const cfg = saFeatureConfig(col);
+        const name = escapeHtmlAttribute(col);
         featHtml += `<tr>
-            <td>${col}</td>
-            <td><select class="sa-f-type" data-col="${col}" onchange="window.syncSAFeatureConfig('${col}', 'type')">
+            <td>${name}</td>
+            <td><select class="sa-f-type" data-col="${name}" onchange="window.syncSAFeatureConfig(this.dataset.col, 'type')">
                 <option value="continuous" ${cfg.type === 'continuous' ? 'selected' : ''}>Numerical</option>
                 <option value="discrete"   ${cfg.type === 'discrete'   ? 'selected' : ''}>Discrete</option>
                 <option value="categorical"${cfg.type === 'categorical'? 'selected' : ''}>Categorical</option>
             </select></td>
-            <td><input type="checkbox" class="sa-f-include" data-col="${col}" ${cfg.included ? 'checked' : ''} onchange="window.syncSAFeatureConfig('${col}', 'include')"> Include</td>
+            <td><input type="checkbox" class="sa-f-include" data-col="${name}" ${cfg.included ? 'checked' : ''} onchange="window.syncSAFeatureConfig(this.dataset.col, 'include')"> Include</td>
         </tr>`;
     });
     list.innerHTML = featHtml;
@@ -117,9 +123,7 @@ export function renderSASetup() {
         '#sa-features-list .sa-f-include',
         (columns, checked) => {
             columns.forEach(col => {
-                if (window.saFeatureConfigs[col]) {
-                    window.saFeatureConfigs[col].included = checked;
-                }
+                (window.saFeatureConfigs[col] ??= {}).included = checked;
             });
             renderSASetup();
         }
@@ -197,7 +201,7 @@ export async function runSA() {
         }));
 
     window.saSelectedObjectives = objectives.map(o => o.name);
-    window.saSelectedFeatures   = Array.from(document.querySelectorAll('.sa-f-include:checked')).map(cb => cb.dataset.col);
+    window.saSelectedFeatures   = features.map(f => f.name);
 
     let objectiveConstraints;
     try {
@@ -415,7 +419,7 @@ export function renderSAResults(result) {
     purgeAllPlots(parcoordsContainer);
     parcoordsContainer.innerHTML = '';
 
-    const featCols = (window.saSelectedFeatures || window.currentColumns.filter(c => window.columnRoles[c] === 'feature'));
+    const featCols = window.saSelectedFeatures || saFeatureColumns();
     const objCols  = (window.saSelectedObjectives || window.currentColumns.filter(c => window.columnRoles[c] === 'objective'));
 
     // Cache parcoords data for all objectives so report generator can embed them
@@ -442,7 +446,8 @@ export function renderSAResults(result) {
                 // otherwise be misclassified as categorical and rendered with string tick-labels.
                 const nonEmptyRaw = rawVals.filter(v => v !== null && v !== undefined && v !== '');
                 const numVals     = rawVals.map(v => parseFloat(v));
-                const isCat       = nonEmptyRaw.some(v => isNaN(parseFloat(v)));
+                const isCat = featCols.includes(col) && Array.isArray(result.cat_features)
+                    ? result.cat_features.includes(col) : nonEmptyRaw.some(v => isNaN(parseFloat(v)));
 
                 if (isCat) {
                     const uniqueVals = [...new Set(rawVals.filter(v => v !== '' && v !== null && v !== undefined))];
@@ -804,23 +809,21 @@ export function renderSAResults(result) {
     document.getElementById('sa-cat-interactions-container').style.minHeight = '500px';
 
     const estDiv = document.getElementById('sa-estimator-inputs');
-    const feats  = window.saSelectedFeatures || window.currentColumns.filter(c => window.columnRoles[c] === 'feature');
-
-    estDiv.innerHTML = feats.map(f => {
+    estDiv.innerHTML = featCols.map(f => {
         const colIdx     = window.currentColumns.indexOf(f);
         const uniqueVals = [...new Set(window.currentData.map(r => r[colIdx]).filter(v => v !== null && v !== ''))];
-        const isNumeric  = uniqueVals.every(v => !isNaN(parseFloat(v)) && isFinite(v));
-
-        if (isNumeric) {
+        const isCat = result.cat_features?.includes(f) ?? uniqueVals.some(v => !isFinite(v));
+        const name = escapeHtmlAttribute(f);
+        if (!isCat) {
             return `<div class="tweak-item">
-                <label>${f}</label>
-                <input type="number" class="sa-est-input" data-col="${f}" step="any">
+                <label>${name}</label>
+                <input type="number" class="sa-est-input" data-col="${name}" step="any">
             </div>`;
         } else {
-            const options = uniqueVals.map(v => `<option value="${v}">${v}</option>`).join('');
+            const options = plotOptions(uniqueVals);
             return `<div class="tweak-item">
-                <label>${f}</label>
-                <select class="sa-est-input" data-col="${f}">${options}</select>
+                <label>${name}</label>
+                <select class="sa-est-input" data-col="${name}">${options}</select>
             </div>`;
         }
     }).join('');
@@ -828,17 +831,12 @@ export function renderSAResults(result) {
 
 export async function runEstimate() {
     const inputs  = {};
-    document.querySelectorAll('.sa-est-input').forEach(el => inputs[el.dataset.col] = el.value);
+    document.querySelectorAll('.sa-est-input').forEach(el => {
+        inputs[el.dataset.col] = el.type === 'number' && el.value !== '' ? el.valueAsNumber : el.value;
+    });
 
-    const featList = (window.saSelectedFeatures || window.currentColumns.filter(c => window.columnRoles[c] === 'feature'))
-        .map(c => {
-            const defaultType = window.boFeatureConfigs?.[c]?.type || 'continuous';
-            const cfg = window.saFeatureConfigs[c] || { type: defaultType };
-            return {
-                name: c,
-                type: cfg.type
-            };
-        });
+    const featList = (window.saSelectedFeatures || saFeatureColumns())
+        .map(name => ({ name, type: saFeatureConfig(name).type }));
 
     const objList = Array.from(document.querySelectorAll('#sa-objectives-list tr'))
         .filter(tr => tr.querySelector('.sa-o-include').checked)
@@ -1196,11 +1194,11 @@ export async function exportSAReport() {
 }
 
 window.syncSAFeatureConfig = (col, field) => {
-    const tr = document.querySelector(`.sa-f-type[data-col="${col}"]`)?.closest('tr');
-    if (!tr || !window.saFeatureConfigs[col]) return;
-
-    if (field === 'type'    || !field) window.saFeatureConfigs[col].type     = tr.querySelector('.sa-f-type').value;
-    if (field === 'include' || !field) window.saFeatureConfigs[col].included = tr.querySelector('.sa-f-include').checked;
+    const tr = document.querySelector(`.sa-f-type[data-col="${CSS.escape(col)}"]`)?.closest('tr');
+    if (!tr) return;
+    const cfg = (window.saFeatureConfigs[col] ??= {});
+    if (field === 'type'    || !field) cfg.type     = tr.querySelector('.sa-f-type').value;
+    if (field === 'include' || !field) cfg.included = tr.querySelector('.sa-f-include').checked;
 };
 
 // Bind to window for inline calls

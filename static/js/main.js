@@ -1,7 +1,7 @@
 import './state.js';
 import { initObjectiveTrendViews } from './modules/objective_trend_view.js';
-import cedos, { initCEDOS } from './cedos.js';
-import { safeAddListener, exportData, detectColumnIsNumeric, rebalanceRemaining, rebalanceObjectiveConfigs, updateRangePlaceholder, formatCategoricalChoices, uniqueCategoricalChoices } from './utils.js';
+import cedos, { columnRoleForModule, initCEDOS } from './cedos.js';
+import { safeAddListener, exportData, detectColumnIsNumeric, escapeHtmlAttribute, rebalanceRemaining, rebalanceObjectiveConfigs, updateRangePlaceholder, formatCategoricalChoices, uniqueCategoricalChoices } from './utils.js';
 import { runDoE, renderDoEResults, rebalanceDoEDOM, attachDeleteEvents } from './modules/doe.js';
 import { abortBO, renderBOSetup, runBO, runBOEstimate, renderBOVisualization, renderTrendPlot, renderParetoPlot, updateAcqSelectForMultiObj } from './modules/bo.js';
 import { renderSASetup, runSA, runEstimate, exportSAReport, abortSA } from './modules/sa.js';
@@ -385,14 +385,15 @@ export function renderMainTable() {
     const isTBO = window.currentModule === 'tbo';
     let headHtml = '<tr>';
     window.currentColumns.forEach(col => {
-        const role = window.columnRoles[col];
+        const role = columnRoleForModule(col, window.currentModule);
+        const name = escapeHtmlAttribute(col);
         headHtml += `
             <th>
-                <div class="col-header-name">${col}</div>
-                <div class="type-toggle" onclick="window.toggleColumnRole('${col}')">
+                <div class="col-header-name">${name}</div>
+                <div class="type-toggle" data-col="${name}" onclick="window.toggleColumnRole(this.dataset.col)">
                     <span class="role-f ${role === 'feature'   ? 'active' : ''}">F</span>
                     <span class="role-o ${role === 'objective' ? 'active' : ''}">O</span>
-                    ${(isTBO || role === 'prior') ? `<span class="role-p ${role === 'prior' ? 'active' : ''}" title="Prior Target">P</span>` : ''}
+                    ${isTBO ? `<span class="role-p ${role === 'prior' ? 'active' : ''}" title="Prior Target">P</span>` : ''}
                 </div>
             </th>`;
     });
@@ -447,6 +448,7 @@ async function detectPriorType(colName) {
             || prior.target_value !== initialTarget) return;
         prior.col_type = detected;
         if (window.currentModule === 'tbo') renderTBOSetup();
+        if (window.currentModule === 'sa') renderSASetup();
         cedos.notifyConfigMutation('Prior type detected');
     } catch (e) {
         console.error('Error detecting prior type:', e);
@@ -459,7 +461,7 @@ window.toggleColumnRole = (colName) => {
         cedos.showNotice('Column roles are locked while a batch is running. Review them in the active optimizer tab after DoE.', true);
         return;
     }
-    const oldRole = window.columnRoles[colName];
+    const oldRole = columnRoleForModule(colName, window.currentModule);
     const isTBO = window.currentModule === 'tbo';
     let newRole;
     if (oldRole === 'feature') newRole = 'objective';

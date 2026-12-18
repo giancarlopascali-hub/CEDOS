@@ -30,6 +30,7 @@ globalThis.window = {
     currentData: [[1, 'A', 3]],
     columnRoles: { x: 'feature', context: 'prior', yield: 'objective' },
     priorConfigs: { context: { target_value: 'A' } },
+    saFeatureConfigs: {},
     suggestionsData: null,
 };
 globalThis.CustomEvent = class {
@@ -50,7 +51,7 @@ globalThis.document = {
     dispatchEvent() {},
 };
 
-const { default: cedos } = await import('../static/js/cedos.js');
+const { default: cedos, columnRoleForModule, saFeatureConfig } = await import('../static/js/cedos.js');
 cedos._renderModule = () => {};
 assert.equal(cedos.activeOptimizer, 'bo');
 assert.equal(tboButton.classList.contains('hidden'), false);
@@ -59,6 +60,11 @@ assert.equal(tboButton.classList.contains('hidden'), true);
 cedos.switchModuleSafe('sa');
 assert.equal(window.columnRoles.context, 'prior');
 assert.equal(window.priorConfigs.context.target_value, 'A');
+for (const module of ['sa', 'auto', 'doe', 'bo']) {
+    assert.equal(columnRoleForModule('context', module), 'feature');
+}
+assert.equal(columnRoleForModule('context', 'tbo'), 'prior');
+assert.deepEqual(saFeatureConfig('context'), { type: 'categorical', included: true });
 
 cedos.setTransBOEnabled(true);
 assert.equal(cedos.activeOptimizer, 'tbo');
@@ -106,7 +112,7 @@ assert.equal(window.columnRoles.context, 'feature');
 assert.deepEqual(window.boFeatureConfigs.context, {
     type: 'categorical', range: 'A', choices: ['A'], included: true,
 });
-assert.deepEqual(window.saFeatureConfigs.context, { type: 'categorical', included: true });
+assert.deepEqual(saFeatureConfig('context'), { type: 'categorical', included: true });
 assert.equal(window.priorConfigs.context, undefined);
 assert.equal(JSON.stringify(window.currentData), dataBeforeRoleSwitch);
 assert.equal(JSON.stringify(window.objectiveConfigs || {}), objectiveBeforeRoleSwitch);
@@ -118,10 +124,26 @@ assert.equal(window.priorConfigs.context.target_value, 'A');
 assert.equal(window.boFeatureConfigs.context, undefined);
 assert.equal(window.saFeatureConfigs.context, undefined);
 
+// An SA preference follows the column across either optimizer. It never selects a transfer role.
+window.priorConfigs.context = { col_type: 'numerical', target_value: 3, tolerance: 1 };
+window.saFeatureConfigs.context = { included: false };
+assert.deepEqual(saFeatureConfig('context'), { type: 'continuous', included: false });
+cedos.setTransBOEnabled(false);
+assert.equal(cedos.hasSuspendedPrior('context'), true);
+assert.deepEqual(saFeatureConfig('context'), { type: 'continuous', included: false });
+window.saFeatureConfigs.context.type = 'discrete';
+cedos.setTransBOEnabled(true);
+assert.equal(cedos.hasSuspendedPrior('context'), false);
+assert.deepEqual(saFeatureConfig('context'), { type: 'discrete', included: false });
+assert.equal(columnRoleForModule('context', 'tbo'), 'prior');
+assert.deepEqual(window.priorConfigs.context, { col_type: 'numerical', target_value: 3, tolerance: 1 });
+delete window.saFeatureConfigs.context;
+
 // Explicit sequence Prior types retain categorical feature roles when TransBO is off.
-for (const col_type of ['amino_acid_sequence', 'nucleotide_sequence']) {
+for (const col_type of ['categorical', 'smiles', 'amino_acid_sequence', 'nucleotide_sequence']) {
     window.priorConfigs.context = { target_value: 'MKTW', col_type };
     window.currentData = [[1, '123', 3]];
+    assert.equal(saFeatureConfig('context').type, 'categorical');
     cedos.setTransBOEnabled(false);
     assert.equal(window.boFeatureConfigs.context.type, 'categorical');
     cedos.setTransBOEnabled(true);
