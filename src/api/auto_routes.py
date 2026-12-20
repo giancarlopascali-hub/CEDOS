@@ -42,7 +42,7 @@ def require_hosted_auto_token():
         return _error("Hosted Auto is not configured.", 503)
     scheme, separator, provided = request.headers.get("Authorization", "").partition(" ")
     if separator != " " or scheme.lower() != "bearer" or not secrets.compare_digest(provided, expected):
-        response, status = _error("A valid Auto access token is required.", 401)
+        response, status = _error("Enter the Auto access code supplied by the Space owner.", 401)
         response.headers["WWW-Authenticate"] = 'Bearer realm="CEDOS Auto"'
         return response, status
     return None

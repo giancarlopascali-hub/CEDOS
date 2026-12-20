@@ -1,7 +1,8 @@
 # CEDOS build and deployment status
 
-**Date:** 29 October 2026  
-**Stage:** Deployed at [realgcp/CEDOS](https://huggingface.co/spaces/realgcp/CEDOS), synced automatically from [GitHub](https://github.com/giancarlopascali-hub/CEDOS). The local launcher remains available. Standalone packaging is pending.
+Baseline verification took place on 29 October 2026.
+
+**Stage:** Deployed at [realgcp/CEDOS](https://huggingface.co/spaces/realgcp/CEDOS), synced automatically from [GitHub](https://github.com/giancarlopascali-hub/CEDOS). CEDOS has a local launcher. Its Windows folder-exchange companion is available in [CEDOS-IMEX Releases](https://github.com/giancarlopascali-hub/CEDOS/releases/tag/imex-v1.0.0).
 
 ## Implemented
 
@@ -42,6 +43,6 @@ The browser Auto tests mock the optimizer job responses to focus on orchestratio
 - The CEDOS IMEX companion supports folder exchange. Serial, network and USB hardware receive modes are not implemented here. The older AutoEDOS companion uses a different proposal/result protocol.
 - Manual and Auto TransBO support No Re-evaluation at the current Prior Targets. With no Prior Target they use standard BO's duplicate handling. TransBO supports objective constraints. Numerical feature constraints require standard BO.
 - Hosted Auto requires the owner exchange token in the browser tab and local IMEX companion; the token is stored privately in `.local/cedos_auto_token.txt` on this computer. An active hosted campaign is lost if the Space restarts.
-- Standalone executable packaging is pending.
+- Standalone packaging for the full CEDOS app is planned after online testing.
 
 Use `run_cedos.bat` to start the app if it is not already running, `stop_cedos.bat` to stop it, and `README.md` for the local user workflow.

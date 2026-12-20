@@ -8,7 +8,7 @@ import { renderSASetup, runSA, runEstimate, exportSAReport, abortSA } from './mo
 import { updateAllConstraintsDropdowns } from './modules/constraints.js';
 import { initSetupCSV } from './modules/setup_csv.js';
 import { renderTBOSetup, runTransferBO, runTransferBOEstimate, renderTBOVisualization, stopTBOSurfaceRefresh, initTBOButtons, resetTBOState, invalidateTBOResults } from './modules/tbo.js';
-import { initAutoModule } from './modules/auto.js';
+import { initAutoModule, returnToAutoSetup } from './modules/auto.js';
 
 export { detectColumnIsNumeric };
 
@@ -123,9 +123,6 @@ function performFullAppReset() {
     renderSetup();
     cedos.syncEditability();
 
-    document.getElementById('data-section').classList.add('hidden');
-    document.getElementById('upload-section').classList.remove('hidden');
-
     document.getElementById('doe-results-section').classList.add('hidden');
     document.getElementById('results-section').classList.add('hidden');
     document.getElementById('sa-results-container').classList.add('hidden');
@@ -212,7 +209,8 @@ function initStrategyToggle() {
 function initModuleSwitcher() {
     document.querySelectorAll('.module-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            switchModule(btn.dataset.module);
+            if (btn.dataset.module === 'auto') returnToAutoSetup();
+            else switchModule(btn.dataset.module);
         });
     });
 }
@@ -267,16 +265,9 @@ function renderModule(module) {
     renderSetup();
     cedos.syncEditability();
 
-    if (module === 'bo' || module === 'sa' || module === 'tbo' || module === 'auto') {
-        document.getElementById('upload-section').classList.remove('hidden');
-        if (window.currentData) {
-            document.getElementById('data-section').classList.remove('hidden');
-            if (module === 'bo') renderTrendPlot();
-            if (module === 'tbo') renderTBOVisualization();
-        }
-    } else {
-        document.getElementById('upload-section').classList.add('hidden');
-        document.getElementById('data-section').classList.add('hidden');
+    if (window.currentData) {
+        if (module === 'bo') renderTrendPlot();
+        if (module === 'tbo') renderTBOVisualization();
     }
 }
 
@@ -370,7 +361,6 @@ async function handleFiles(files) {
         cedos.notifyDatasetMutation('Dataset uploaded');
         renderMainTable();
         renderSetup();
-        document.getElementById('data-section').classList.remove('hidden');
         if (window.currentModule === 'bo') renderTrendPlot();
     } catch (err) {
         alert('Error loading file: ' + err.message);
@@ -742,7 +732,6 @@ function initButtons() {
             renderSetup();
             alert(`Added ${addedCount} experiments to the main dataset.`);
             document.getElementById('doe-results-section').classList.add('hidden');
-            document.getElementById('data-section').classList.remove('hidden');
             switchModule(cedos.activeOptimizer);
         }
     });

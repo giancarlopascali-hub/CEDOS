@@ -35,7 +35,7 @@ function autoFetch(path, options = {}) {
     const headers = new Headers(options.headers || {});
     if (hostedAuto()) {
         const token = autoAccessToken();
-        if (!token) throw new Error('Enter the hosted Auto exchange token before starting a campaign.');
+        if (!token) throw new Error('Verify your Auto access code in Step 1 before starting a campaign.');
         headers.set('Authorization', `Bearer ${token}`);
     }
     // On a hosted Space the token must only go to this app's own origin.
@@ -188,8 +188,6 @@ window.getBestScoreAndLabel = getBestScoreAndLabel;
 function showDataset() {
     window.renderMainTable?.();
     window.renderSetup?.();
-    byId('data-section')?.classList.remove('hidden');
-    byId('upload-section')?.classList.add('hidden');
 }
 
 function readError(response, body) {
@@ -373,7 +371,7 @@ function enterOptimizerReview(current) {
     byId('step-4')?.classList.add('disabled');
     log(`DoE is measured. Review ${optimizerName()} features, objectives, constraints and Prior Targets before continuing.`, 'success');
     setState('review_optimizer');
-    window.cedos?.switchModuleSafe(current.optimizer);
+    openSetupModule(current.optimizer);
 }
 
 async function afterMeasuredOptimizerBatch(current) {
@@ -637,7 +635,7 @@ function beginOptimization(current) {
 
 export function startAutoLoop(fromMethod = 'bo') {
     if (hostedAuto() && !autoAccessToken()) {
-        alert('Enter the hosted Auto exchange token before starting a campaign.');
+        alert('Verify your Auto access code in Step 1 before starting a campaign.');
         return;
     }
     if (orphanedCampaignId) {
@@ -684,25 +682,55 @@ function updateButtons() {
         return;
     }
     if (doe) doe.classList.toggle('hidden', selected !== 'doe' && !active);
-    if (optimizer) optimizer.classList.toggle('hidden', selected === 'doe'
-        || (!active && !(byId('auto-stop-type')?.value && byId('auto-stop-value')?.value?.trim())));
+    const optimizerReady = byId('check-bo-ready')?.checked
+        && byId('auto-stop-type')?.value && byId('auto-stop-value')?.value?.trim();
+    if (optimizer) optimizer.classList.toggle('hidden', selected === 'doe' || (!active && !optimizerReady));
     if (active) {
         doe?.classList.toggle('hidden', selected !== 'doe');
         optimizer?.classList.toggle('hidden', selected === 'doe');
     }
 }
 
+function focusPanel(id) {
+    const panel = byId(id);
+    panel?.focus({ preventScroll: true });
+    panel?.scrollIntoView({ block: 'start' });
+}
+
+function openSetupModule(module) {
+    if (!window.cedos?.switchModuleSafe(module)) return;
+    if (module === 'doe') focusPanel('doe-module');
+    else focusPanel(window.currentData?.length ? `${module}-setup-card` : 'upload-section');
+}
+
+export function returnToAutoSetup() {
+    const fromOptimizer = window.currentModule === activeOptimizer();
+    if (!window.cedos?.switchModuleSafe('auto')) return;
+    if (fromOptimizer && window.autoMethodSelected && window.autoStartedFrom !== 'doe' && !window.autoModeActive) {
+        const ready = Boolean(window.currentData?.length);
+        byId('check-bo-ready').checked = ready;
+        byId('step-4').classList.toggle('disabled', !ready);
+        byId('check-stopping-cond').disabled = !ready;
+    }
+    updateTargetOptionAvailability();
+    updateButtons();
+    focusPanel('auto-module');
+}
+
 function selectStartMethod(method) {
     if (window.cedos?.campaignActive) return;
     window.autoMethodSelected = true;
     window.autoStartedFrom = method;
+    byId('check-start-method').checked = true;
     byId('auto-select-doe')?.classList.toggle('active', method === 'doe');
     byId('auto-select-bo')?.classList.toggle('active', method !== 'doe');
     byId('step-3')?.classList.toggle('disabled', method === 'doe');
-    if (byId('check-bo-ready')) byId('check-bo-ready').disabled = method === 'doe';
+    byId('check-bo-ready').disabled = method === 'doe';
+    byId('check-bo-ready').checked = false;
+    byId('check-stopping-cond').disabled = true;
     byId('step-4')?.classList.add('disabled');
     updateButtons();
-    window.cedos?.switchModuleSafe(method === 'doe' ? 'doe' : activeOptimizer());
+    openSetupModule(method === 'doe' ? 'doe' : activeOptimizer());
 }
 
 export function initAutoModule() {
@@ -717,20 +745,20 @@ export function initAutoModule() {
     byId('auto-server-url-display')?.replaceChildren(document.createTextNode(window.location.origin));
     if (hostedAuto()) {
         const accessStatus = byId('auto-access-status');
-        if (accessStatus && autoAccessToken()) accessStatus.textContent = 'Token saved for this browser tab.';
+        if (accessStatus && autoAccessToken()) accessStatus.textContent = 'Access code saved for this tab.';
         byId('auto-access-save')?.addEventListener('click', async () => {
             const field = byId('auto-access-token');
             const token = field?.value.trim() || '';
             if (!token) {
-                if (accessStatus) accessStatus.textContent = 'Enter the token supplied by the Space owner.';
+                if (accessStatus) accessStatus.textContent = 'Enter the Auto access code supplied by the Space owner.';
                 return;
             }
-            if (window.autoModeActive) {
-                if (accessStatus) accessStatus.textContent = 'Stop the current campaign before changing its token.';
+            if (window.cedos?.campaignActive) {
+                if (accessStatus) accessStatus.textContent = 'Stop the current campaign before changing its access code.';
                 return;
             }
             try {
-                if (accessStatus) accessStatus.textContent = 'Checking token…';
+                if (accessStatus) accessStatus.textContent = 'Checking code…';
                 const response = await fetch('/auto/status', {
                     headers: { Authorization: `Bearer ${token}` }
                 });
@@ -740,19 +768,20 @@ export function initAutoModule() {
                 }
                 sessionStorage.setItem(ACCESS_KEY, token);
                 field.value = '';
-                if (accessStatus) accessStatus.textContent = 'Token saved for this browser tab.';
+                if (accessStatus) accessStatus.textContent = 'Code verified for this tab.';
                 void checkInterruptedSession();
             } catch (error) {
-                if (accessStatus) accessStatus.textContent = error.message || 'Unable to verify or save the token.';
+                if (accessStatus) accessStatus.textContent = error.message || 'Unable to verify or save the access code.';
             }
         });
         byId('auto-access-clear')?.addEventListener('click', () => {
-            if (window.autoModeActive) {
-                if (accessStatus) accessStatus.textContent = 'Stop the current campaign before clearing its token.';
+            if (window.cedos?.campaignActive) {
+                if (accessStatus) accessStatus.textContent = 'Stop the current campaign before clearing its access code.';
                 return;
             }
             try { sessionStorage.removeItem(ACCESS_KEY); } catch (_) { /* unavailable storage */ }
-            if (accessStatus) accessStatus.textContent = 'Token cleared from this browser tab.';
+            byId('auto-access-token').value = '';
+            if (accessStatus) accessStatus.textContent = 'Access code cleared from this tab.';
         });
     }
     byId('check-imex-started')?.addEventListener('change', event => {
@@ -761,22 +790,9 @@ export function initAutoModule() {
     });
     byId('auto-select-doe')?.addEventListener('click', () => selectStartMethod('doe'));
     byId('auto-select-bo')?.addEventListener('click', () => selectStartMethod('bo'));
-    byId('auto-goto-bo')?.addEventListener('click', () => {
-        if (byId('check-bo-ready')) byId('check-bo-ready').checked = true;
-        byId('step-4')?.classList.remove('disabled');
-        if (byId('check-stopping-cond')) byId('check-stopping-cond').disabled = false;
-        window.cedos?.switchModuleSafe(activeOptimizer());
-    });
+    byId('auto-goto-bo')?.addEventListener('click', () => openSetupModule(activeOptimizer()));
     document.addEventListener('click', event => {
-        if (!event.target.closest('.back-to-auto-btn')) return;
-        window.cedos?.switchModuleSafe('auto');
-        if (window.autoStartedFrom !== 'doe') {
-            if (byId('check-bo-ready')) byId('check-bo-ready').checked = true;
-            byId('step-3')?.classList.remove('disabled');
-            byId('step-4')?.classList.remove('disabled');
-        }
-        updateTargetOptionAvailability();
-        updateButtons();
+        if (event.target.closest('.back-to-auto-btn')) returnToAutoSetup();
     });
     const stopLabels = {
         iterations: ['Max measured batches', 'e.g. 10'],

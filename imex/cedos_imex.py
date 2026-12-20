@@ -1,6 +1,6 @@
 """Local folder exchange for identified CEDOS Auto experiments.
 
-Run this beside the single-process CEDOS server. A proposed batch is written
+Run this on the computer that exchanges files with CEDOS. A proposed batch is written
 once to a CSV and acknowledged only after that file exists. Fill the matching
 result example, save it with the ``.csv`` suffix, and the bridge uploads it.
 The original AutoEDOS IMEX application is left untouched.
@@ -27,18 +27,20 @@ from pathlib import Path
 def api_request(server: str, method: str, path: str, payload=None, *, token: str | None = None):
     """Return (HTTP status, parsed JSON) for one CEDOS bridge request."""
     parsed = urllib.parse.urlsplit(server)
+    if token and (not token.isascii() or not token.isprintable()):
+        raise ValueError("Enter the Auto access code as one line of plain text.")
     if token and parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise ValueError("A hosted Auto token may only be sent over HTTPS.")
     data = None if payload is None else json.dumps(payload, allow_nan=False).encode("utf-8")
     headers = {"Content-Type": "application/json"} if data is not None else {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(
         server.rstrip("/") + path,
         data=data,
         method=method,
         headers=headers,
     )
+    if token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         response = urllib.request.urlopen(request, timeout=5)
     except urllib.error.HTTPError as exc:
@@ -250,8 +252,12 @@ class FolderBridge:
         return rows
 
 
+def desktop_exchange_folder():
+    return Path.home() / "CEDOS-IMEX"
+
+
 def main(argv=None):
-    folder = Path(__file__).resolve().parent
+    folder = desktop_exchange_folder() if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description="CEDOS local folder exchange")
     parser.add_argument("--server", default="http://127.0.0.1:5000")
     parser.add_argument("--token-file", type=Path,

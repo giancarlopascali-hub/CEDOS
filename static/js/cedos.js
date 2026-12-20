@@ -155,6 +155,7 @@ const cedos = {
             this._suspendedPriorRoles = Object.create(null);
         }
         this.datasetRevision++;
+        this.syncDatasetSections();
         this.invalidateResults();
         document.dispatchEvent(new CustomEvent('cedos:dataset-changed', { detail: { reason } }));
     },
@@ -177,7 +178,15 @@ const cedos = {
         document.dispatchEvent(new CustomEvent('cedos:campaign-state', { detail: { state } }));
     },
 
+    syncDatasetSections() {
+        const module = window.currentModule;
+        const acceptsUpload = ['bo', 'tbo', 'sa'].includes(module) && !this.campaignActive;
+        document.getElementById('upload-section')?.classList.toggle('hidden', !acceptsUpload);
+        document.getElementById('data-section')?.classList.toggle('hidden', module === 'doe' || !window.currentData);
+    },
+
     syncEditability() {
+        this.syncDatasetSections();
         document.querySelectorAll('.module-view:not(#auto-module) input, .module-view:not(#auto-module) select, .module-view:not(#auto-module) textarea, #upload-section input').forEach(control => {
             // Plot selection changes only the view, including during Auto runs.
             if (control.closest('.objective-trend-options')) return;

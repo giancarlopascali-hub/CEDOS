@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CEDOS Auto local guide</title>
+    <title>CEDOS Auto &amp; IMEX Guide</title>
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <style>
@@ -23,36 +23,38 @@
 </head>
 <body>
 <main>
-    <h1>CEDOS Auto: local folder workflow</h1>
-    <p>This guide is for testing a closed experiment cycle on one computer. CEDOS generates proposals; the folder exchange writes a CSV for each proposed batch and waits for measured objective values.</p>
+    <h1>Auto &amp; IMEX Guide</h1>
+    <p>CEDOS proposes experiments in the browser. CEDOS-IMEX runs on the computer where you or your instrument software will pick up those proposals and return measurements. Keep the browser tab and IMEX open throughout the campaign.</p>
 
-    <h2>1. Start both local processes</h2>
-    <p>Start CEDOS with <code>run_cedos.bat</code>. The server window shows its URL, normally <code>http://127.0.0.1:5002</code>. In another PowerShell window, from the CEDOS folder, run:</p>
-    <pre>.\.venv\Scripts\python.exe imex\cedos_imex.py --server http://127.0.0.1:5002</pre>
-    <p>Use the server window's actual URL if it selected another port. The exchange creates <code>imex/proposals</code> and <code>imex/results</code>.</p>
-
-    <h2>2. Configure and start Auto</h2>
+    <h2>1. Connect CEDOS-IMEX</h2>
     <ol>
-        <li>Choose BO or TransBO with the TransBO toggle. The optimizer choice stays fixed for this campaign.</li>
-        <li>Enable Auto. Start from DoE to create an initial experiment batch, or start directly from the active optimizer with an existing measured dataset.</li>
-        <li>Review features, objectives, bounds, constraints, prior targets if using TransBO, and stopping conditions. After a DoE batch is measured, Auto pauses for optimizer review before its next proposal.</li>
-        <li>DoE, BO, TransBO and SA Setup CSV files hold configuration only. They do not transfer measured rows or TransBO Prior Targets.</li>
+        <li>In CEDOS, enable <b>Show Auto</b> and open the <b>Auto</b> tab at the far left.</li>
+        <li>Download and open <a href="{{ imex_download_url }}">CEDOS-IMEX for Windows (64-bit)</a>. The executable includes Python. The default server address is the public CEDOS Space. For a local server, copy the address shown in Auto Step 1 into IMEX.</li>
+        <li><b>On the Space</b>, get the private Auto access code from the Space owner. It gives the browser and IMEX access to the same proposal and results exchange. Paste it in Step 1 and click <b>Verify code</b>. In IMEX, paste the same code or use <b>Load code file…</b> to read it from a private text file. This code is specific to CEDOS Auto. <b>For local CEDOS</b>, leave the IMEX code field blank.</li>
+        <li>Choose the <b>Proposal folder</b> and <b>Results folder</b> in IMEX. The defaults are under <code>CEDOS-IMEX</code> in your Windows user folder. Click <b>Connect</b>. When IMEX shows <b>Connected</b>, tick the Step 1 box in the browser.</li>
     </ol>
 
-    <h2>3. Return measured results</h2>
+    <h2>2. Choose where to start</h2>
+    <p>Select <b>Use TransBO instead of BO</b> before starting if you want transfer optimization. The selected optimizer stays fixed throughout the campaign.</p>
+    <p><b>Starting without measurements.</b> Click <b>Start with DoE</b> to open the DoE module. Set up the design, choose <b>Back to Auto setup</b>, then <b>Execute AutoDoE</b>. Auto sends the first design to IMEX. Once you return its measurements, CEDOS opens the active optimizer for review.</p>
+    <p><b>Starting with measurements.</b> Click <b>Start with BO</b> or <b>Start with TransBO</b>. The button opens that optimizer. If the shared dataset is empty, load your experimental dataset CSV there. If it is already loaded, CEDOS takes you to the optimizer setup.</p>
+    <p>In BO or TransBO, review included features, objective directions, bounds and optimizer settings. In TransBO also review Prior Targets. Click <b>Back to Auto setup</b>, choose a stopping condition and value, then click <b>Execute AutoBO</b> or <b>Execute AutoTransBO</b>. A setup CSV can restore feature and objective settings. Measured data and Prior Targets are supplied separately.</p>
+
+    <h2>3. Return a measured batch</h2>
     <ol>
-        <li>Find the new <code>Proposal_...csv</code> and matching <code>.json</code> manifest in <code>imex/proposals</code>. The proposal CSV contains a <code>row_id</code> for each suggested experiment.</li>
-        <li>In <code>imex/results</code>, open the matching <code>Results_...csv.example</code> file. Enter finite numeric values for every objective without changing row IDs or proposed feature values.</li>
+        <li>Open the new <code>Proposal_...csv</code> in your proposal folder. It contains the requested settings and a <code>row_id</code> for each experiment. Leave the matching <code>.json</code> manifest in that folder.</li>
+        <li>In your results folder, open the matching <code>Results_...csv.example</code> file. Keep the row IDs and enter each measured objective value under its original column name.</li>
         <li>Save a copy as the same filename without <code>.example</code>, ending in <code>.csv</code>. The exchange sends it to CEDOS. An accepted file receives the <code>SENT_</code> prefix.</li>
-        <li>CEDOS merges only results that match the active campaign, proposal and row IDs. It then checks stopping conditions using the newly measured objectives.</li>
+        <li>CEDOS matches the measurements to the proposed rows and updates the shared dataset. After an optimizer batch, it checks the stopping condition. If the campaign continues, the next fit uses the updated dataset and the selected optimizer settings.</li>
     </ol>
 
     <div class="note">
-        <b>Safe retries:</b> The exchange writes each proposal once and acknowledges it after the files exist. If a result submission is interrupted, leave the unsent result CSV in place and let the exchange retry.
+        If a result submission is interrupted, leave the unsent CSV in place and keep IMEX connected. IMEX retries and records accepted files in its activity window.
     </div>
 
-    <h2>Local test limits</h2>
-    <p>The CEDOS folder exchange supports files only. The previous AutoEDOS IMEX desktop program uses an older protocol; serial, network and USB hardware receive paths are outside this local build. A CEDOS server restart clears its in-memory Auto campaign, so start a new campaign after restart. Save your dataset CSV before closing the browser.</p>
+    <h2>4. Finish or stop</h2>
+    <p>Auto opens SA after meeting the optimizer stopping condition. To end the campaign early, choose <b>Stop Auto Loop</b> in CEDOS before disconnecting IMEX. In Auto, <b>Save Log</b> downloads the session history. Use <b>Export CSV</b> on the loaded dataset to keep your measurements. Restarting the CEDOS server clears the active exchange.</p>
+    <p>CEDOS-IMEX exchanges files through folders. One Auto campaign at a time can use the Space exchange. The Space owner manages the access code in the <code>CEDOS_AUTO_TOKEN</code> Space secret. The browser keeps the verified code for that tab.</p>
     <p class="note">Auto uses the exploration and <b>No Re-evaluation</b> settings from TransBO Tweaks. With No Re-evaluation enabled, Auto sends only distinct proposals for the current Prior Targets and stops before dispatch if every proposal is a repeat. Each cycle includes newly added dataset rows in the check. Numerical feature constraints require standard BO.</p>
 
     <p><a href="/" class="btn secondary small">Back to CEDOS</a></p>

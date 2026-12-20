@@ -6,6 +6,7 @@ is required, but no hardware or configured IMEX folder is needed.
 
 import json
 import sys
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
@@ -46,6 +47,9 @@ def make_page(browser):
     page.route("**/bo_submit", submit_job)
     page.route("**/transfer_optimize_submit", submit_job)
     page.route("**/job_status/smoke-*", job_status)
+    bundle = Path(__file__).resolve().parents[2] / ".local/sa-report-smoke/plotly-2.24.1.min.js"
+    if bundle.is_file():
+        page.route("https://cdn.plot.ly/**", lambda route: route.fulfill(path=bundle, content_type="text/javascript"))
     response = page.goto(BASE, wait_until="domcontentloaded", timeout=45000)
     assert response.status == 200
     page.wait_for_function("Boolean(window.cedos && window.initAutoModule)")
@@ -119,11 +123,14 @@ def start_direct_optimizer(page, pending_surface=False):
     page.locator('.module-btn[data-module="auto"]').click()
     page.locator('#check-imex-started').check()
     page.locator('#auto-select-bo').click()
-    page.locator('.module-btn[data-module="auto"]').click()
-    page.locator('#auto-goto-bo').click()
+    optimizer = page.evaluate('window.cedos.activeOptimizer')
+    assert page.evaluate('window.currentModule') == optimizer
+    assert page.evaluate('document.activeElement.id') == f'{optimizer}-setup-card'
     if pending_surface:
         hold_transfer_surface(page)
-    page.locator('.module-btn[data-module="auto"]').click()
+    page.locator(f'#{optimizer}-module .back-to-auto-btn').click()
+    assert not page.locator('#upload-section').is_visible()
+    assert page.locator('#check-bo-ready').is_checked()
     page.locator('#auto-stop-type').select_option('iterations')
     page.locator('#auto-stop-value').fill('1')
     assert page.locator('#execute-autobo-btn').is_visible()
@@ -175,6 +182,30 @@ def run_direct(browser, transfer=False):
     assert page.evaluate('window.cedos.activeOptimizer') == ('tbo' if transfer else 'bo')
     assert page.locator('.module-btn[data-module="bo"]').is_visible() != transfer
     assert page.locator('.module-btn[data-module="tbo"]').is_visible() == transfer
+    optimizer = 'tbo' if transfer else 'bo'
+    visible = page.locator('.module-switcher .module-btn:visible')
+    assert visible.evaluate_all('(buttons) => buttons.map(b => b.dataset.module)') == ['auto', 'doe', optimizer, 'sa']
+    auto = visible.first
+    color = auto.evaluate('(b) => getComputedStyle(b).backgroundColor')
+    assert color != visible.nth(3).evaluate('(b) => getComputedStyle(b).backgroundColor')
+    auto.click()
+    page.wait_for_function('(color) => getComputedStyle(document.querySelector(\'.module-btn[data-module="auto"]\')).backgroundColor !== color', arg=color)
+    assert not page.locator('#upload-section').is_visible()
+    page.locator('#check-imex-started').check()
+    page.locator('#auto-select-bo').click()
+    assert page.evaluate('window.currentModule') == optimizer
+    assert page.evaluate('document.activeElement.id') == 'upload-section'
+    page.locator('#file-input').set_input_files({
+        'name': 'measured.csv', 'mimeType': 'text/csv', 'buffer': b'x,y\n1,3\n2,4\n3,5\n'
+    })
+    page.wait_for_function('window.currentData?.length === 3')
+    page.locator(f'#{optimizer}-module .back-to-auto-btn').click()
+    assert page.locator('#check-bo-ready').is_checked()
+    assert page.locator('#data-section').is_visible()
+    assert not page.locator('#upload-section').is_visible()
+    page.evaluate('window.performFullAppReset()')
+    assert not page.locator('#upload-section').is_visible()
+    assert not page.locator('#data-section').is_visible()
     for module in ['doe', 'bo', 'tbo', 'sa']:
         assert page.locator(f'#{module}-setup-download-btn').count() == 1
         assert page.locator(f'#{module}-setup-upload-btn').count() == 1
@@ -221,7 +252,9 @@ def run_doe_handoff(browser):
     page.locator('.module-btn[data-module="auto"]').click()
     page.locator('#check-imex-started').check()
     page.locator('#auto-select-doe').click()
-    page.locator('.module-btn[data-module="auto"]').click()
+    assert page.evaluate('window.currentModule') == 'doe'
+    assert not page.locator('#upload-section').is_visible()
+    page.locator('#doe-module .back-to-auto-btn').click()
     page.locator('#execute-autodoe-btn').click()
     page.wait_for_function("window.cedos.campaignState === 'awaiting_hardware'", timeout=20000)
     proposal = send_hardware_result(page, measured=12)
@@ -230,9 +263,7 @@ def run_doe_handoff(browser):
     assert page.evaluate('window.currentModule') == 'tbo'
     assert page.evaluate('window.currentData[0][1]') == 12
     assert page.evaluate('window.cedos.canImportSetup("tbo")')
-    page.evaluate('window.cedos.switchModuleSafe("auto")')
-    page.locator('#auto-goto-bo').click()
-    page.evaluate('window.cedos.switchModuleSafe("auto")')
+    page.locator('#tbo-module .back-to-auto-btn').click()
     page.locator('#auto-stop-type').select_option('iterations')
     page.locator('#auto-stop-value').fill('1')
     page.locator('#execute-autobo-btn').click()

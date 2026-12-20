@@ -16,7 +16,9 @@ CEDOS combines Design of Experiments (DoE), Bayesian Optimization (BO), Transfer
 
 The public app runs at [Hugging Face Spaces](https://huggingface.co/spaces/realgcp/CEDOS). DoE, BO, TransBO and SA use the browser dataset and are available without an access code. The Auto exchange requires an owner-provided access code. It is stored only for the current browser tab and is never included in this repository.
 
-Auto still uses the CEDOS folder-exchange companion on your own computer. In Auto Step 1, enter the code and choose **Use token for this tab**. Save the same code in the private, ignored file `.local/cedos_auto_token.txt`, then start the companion with:
+Open [CEDOS-IMEX for Windows (64-bit)](https://github.com/giancarlopascali-hub/CEDOS/releases/download/imex-v1.0.0/CEDOS-IMEX-Windows-x64.exe) on the computer where you exchange experiment files. In CEDOS Auto Step 1, enter the private Auto access code supplied by the Space owner and choose **Verify code**. In IMEX, use the same code and the server address shown in Step 1, choose the proposal and results folders and click **Connect**. The executable includes its own Python runtime.
+
+The Python companion also supports a private text file containing the access code:
 
 ```powershell
 .\.venv\Scripts\python.exe imex\cedos_imex.py --server https://realgcp-cedos.hf.space --token-file .local\cedos_auto_token.txt
@@ -63,15 +65,15 @@ In manual and Auto TransBO, **No Re-evaluation** checks the included Features ag
 
 ## Auto workflow with the local folder exchange
 
-Enable Auto, then start from DoE or from the active optimizer (BO or TransBO) with a loaded dataset and valid Setup. A DoE start pauses for optimizer review after its first measured batch. During an active batch, CEDOS protects the dispatched setup and data; Stop cancels the campaign. The optimizer choice is fixed for that campaign.
+Enable **Show Auto** and open **Auto** at the far left. After connecting IMEX, choose **Start with DoE** for a new design, or **Start with BO** or **Start with TransBO** to load or reuse measurements in that optimizer. Return with **Back to Auto setup**. A DoE start pauses for optimizer review after its first measured batch. The optimizer choice is fixed for that campaign. The [Auto & IMEX Guide](https://realgcp-cedos.hf.space/auto-guide) walks through the handoffs, filenames and stopping conditions.
 
-Auto proposals and results carry campaign, proposal and row IDs. For a local closed-loop test, start the folder exchange in a second terminal **after** starting the CEDOS server:
+For local CEDOS, copy the local server address into the Windows companion and leave the access code blank. By default its proposal and results folders are under `CEDOS-IMEX` in your user folder. To run the Python command-line companion instead:
 
 ```powershell
 .\.venv\Scripts\python.exe imex\cedos_imex.py --server http://127.0.0.1:5002
 ```
 
-It creates `imex/proposals` and `imex/results`. When Auto proposes a batch, the exchange writes `Proposal_<campaign>_<proposal>_<hash>.csv` and a matching JSON manifest. A matching `Results_<same-stem>.csv.example` appears in `imex/results`. Fill the objective values in that example and save a copy without `.example`, as `Results_<same-stem>.csv`. The exchange validates and uploads it; an accepted file is renamed with a `SENT_` prefix. Keep the `row_id` values and proposal identity intact. The example is a template for **measured** results, not a Setup CSV.
+The Python script defaults to `imex/proposals` and `imex/results`. When Auto proposes a batch, the exchange writes `Proposal_<campaign>_<proposal>_<hash>.csv` and a matching JSON manifest in the proposal folder. In the results folder, fill in the objective values in `Results_<same-stem>.csv.example` and save a copy as `Results_<same-stem>.csv`. Keep the original `row_id` values. IMEX uploads the measurements and gives an accepted result file the `SENT_` prefix.
 
 The exchange supports folders only. The older AutoEDOS IMEX program uses a different, unidentified protocol and cannot safely serve this CEDOS Auto loop. A server restart loses the in-memory campaign; start a fresh Auto campaign after restarting. CEDOS runs one server process.
 
