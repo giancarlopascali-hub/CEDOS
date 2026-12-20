@@ -42,7 +42,7 @@
 
     <h2>3. Return a measured batch</h2>
     <ol>
-        <li>Open the new <code>Proposal_...csv</code> in your proposal folder. It contains the requested settings and a <code>row_id</code> for each experiment. Leave the matching <code>.json</code> manifest in that folder.</li>
+        <li>Open the new <code>Proposal_...csv</code> in your proposal folder. It lists the adjustable features and a <code>row_id</code> for each experiment. In TransBO, run the batch under the fixed Prior Targets shown in the optimizer. CEDOS records those targets on the dataset rows. Leave the matching <code>.json</code> manifest in the proposal folder.</li>
         <li>In your results folder, open the matching <code>Results_...csv.example</code> file. Keep the row IDs and enter each measured objective value under its original column name.</li>
         <li>Save a copy as the same filename without <code>.example</code>, ending in <code>.csv</code>. The exchange sends it to CEDOS. An accepted file receives the <code>SENT_</code> prefix.</li>
         <li>CEDOS matches the measurements to the proposed rows and updates the shared dataset. After an optimizer batch, it checks the stopping condition. If the campaign continues, the next fit uses the updated dataset and the selected optimizer settings.</li>
