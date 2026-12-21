@@ -14,9 +14,10 @@ MAX_FRAME = 4 * 1024 * 1024
 
 
 class Lines:
-    """Keep partial UTF-8 JSON lines until the rest of a transfer arrives."""
+    """Frame JSON lines and complete CSV batches terminated by a blank line."""
     def __init__(self):
         self.buffer = bytearray()
+        self.csv = bytearray()
         self.discarding = False
 
     def feed(self, data):
@@ -30,11 +31,24 @@ class Lines:
         self.buffer = parts.pop()
         if len(self.buffer) > MAX_FRAME:
             self.buffer.clear()
+            self.csv.clear()
             self.discarding = True
             raise ValueError("An instrument message exceeded the 4 MiB limit.")
-        if any(len(line) > MAX_FRAME for line in parts):
-            raise ValueError("An instrument message exceeded the 4 MiB limit.")
-        return [bytes(line) for line in parts if line.strip()]
+        messages = []
+        for line in parts:
+            if len(self.csv) + len(line) > MAX_FRAME:
+                self.csv.clear()
+                raise ValueError("An instrument message exceeded the 4 MiB limit.")
+            if not line.strip():
+                if self.csv:
+                    messages.append(bytes(self.csv))
+                    self.csv.clear()
+            elif not self.csv and line.lstrip().removeprefix(b"\xef\xbb\xbf").startswith((b"{", b"[")):
+                messages.append(bytes(line))
+            else:
+                self.csv.extend(line)
+                self.csv.append(10)
+        return messages
 
 
 class NetworkInput:
@@ -79,7 +93,7 @@ class NetworkInput:
             data = self.peer.recv(65536)
         except BlockingIOError:
             if time.monotonic() - self.last_data > 30:
-                incomplete = bool(self.frames.buffer)
+                incomplete = bool(self.frames.buffer or self.frames.csv)
                 self.close_peer()
                 if incomplete:
                     raise ValueError("The TCP readout disconnected or timed out during a message.")
@@ -89,7 +103,7 @@ class NetworkInput:
             raise
         if not data:
             try:
-                return self.frames.feed(b"\n")  # Accept one JSON document terminated by TCP close.
+                return self.frames.feed(b"\n\n")  # A TCP close also finishes a CSV batch.
             finally:
                 self.close_peer()
         self.last_data = time.monotonic()

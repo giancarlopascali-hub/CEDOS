@@ -676,7 +676,7 @@ function initButtons() {
         const rows = document.querySelectorAll('#doe-results-body tr');
         if (rows.length === 0) return;
 
-        const feats = Object.keys(doeSuggestions[0]);
+        const feats = proposalColumns(document.getElementById('doe-results-table'), 'feature').map(field => field.name);
         const objs  = window.currentDoEObjectives.map(o => o.name);
 
         if (!window.currentData || window.currentColumns.length === 0) {
@@ -741,7 +741,7 @@ function initButtons() {
         if (!doeSuggestions || doeSuggestions.length === 0) return;
         const rows  = document.querySelectorAll('#doe-results-body tr');
         if (rows.length === 0) return;
-        const feats = Object.keys(doeSuggestions[0]);
+        const feats = proposalColumns(document.getElementById('doe-results-table'), 'feature').map(field => field.name);
         const cols  = [...feats, ...window.currentDoEObjectives.map(o => o.name)];
         const exportArr = Array.from(rows).map(tr => Array.from(tr.querySelectorAll('td')).map(td => td.textContent.trim()));
         exportData(exportArr, cols);
@@ -758,87 +758,57 @@ function initButtons() {
         exportData(exportArr, cols);
     });
 
-    const applyHighlight = (tableId, type) => {
-        const table = document.getElementById(tableId);
-        if (!table) return;
-        const ths = table.querySelectorAll('thead th');
-        ths.forEach((th, idx) => {
-            let matches = false;
-            if (type === 'feature') {
-                if (tableId === 'doe-results-table') {
-                    const feats = cedos.suggestionSnapshots.doe?.length ? Object.keys(cedos.suggestionSnapshots.doe[0]) : [];
-                    matches = idx < feats.length;
-                } else {
-                    matches = !th.textContent.includes('(Result)');
+    for (const prefix of ['doe-', '', 'tbo-']) {
+        const table = document.getElementById(prefix + 'results-table');
+        const input = document.getElementById(prefix + 'import-results-input');
+        const exportButton = prefix + 'export-features-btn';
+        const importButton = prefix + 'import-results-btn';
+        const commitButton = prefix === 'doe-' ? null : prefix + 'commit-suggestions-btn';
+        for (const [button, role] of [[exportButton, 'feature'], [importButton, 'objective']]) {
+            const highlight = on => {
+                for (const {index} of proposalColumns(table, role)) {
+                    for (const row of table.rows) {
+                        row.cells[index]?.classList.toggle(`highlight-${role}-col`, on);
+                    }
                 }
-            } else if (type === 'objective') {
-                if (tableId === 'doe-results-table') {
-                    const feats = cedos.suggestionSnapshots.doe?.length ? Object.keys(cedos.suggestionSnapshots.doe[0]) : [];
-                    matches = idx >= feats.length;
-                } else {
-                    matches = th.textContent.includes('(Result)');
-                }
-            }
-            if (matches) {
-                th.classList.add(type === 'feature' ? 'highlight-feature-col' : 'highlight-objective-col');
-                table.querySelectorAll('tbody tr').forEach(tr => {
-                    const td = tr.children[idx];
-                    if (td) td.classList.add(type === 'feature' ? 'highlight-feature-col' : 'highlight-objective-col');
-                });
-            }
+            };
+            safeAddListener(button, 'mouseenter', () => highlight(true));
+            safeAddListener(button, 'mouseleave', () => highlight(false));
+        }
+        safeAddListener(exportButton, 'click', () => {
+            const features = proposalColumns(table, 'feature');
+            if (!features.length) return;
+            const rows = Array.from(table.tBodies[0].rows, row =>
+                features.map(({index}) => row.cells[index].textContent.trim()));
+            exportData(rows, features.map(field => field.name));
         });
-    };
-
-    const removeHighlight = (tableId) => {
-        const table = document.getElementById(tableId);
-        if (table) table.querySelectorAll('.highlight-feature-col, .highlight-objective-col').forEach(el => {
-            el.classList.remove('highlight-feature-col', 'highlight-objective-col');
-        });
-    };
-
-    safeAddListener('doe-export-features-btn', 'mouseenter', () => applyHighlight('doe-results-table', 'feature'));
-    safeAddListener('doe-export-features-btn', 'mouseleave', () => removeHighlight('doe-results-table'));
-    safeAddListener('export-features-btn',     'mouseenter', () => applyHighlight('results-table', 'feature'));
-    safeAddListener('export-features-btn',     'mouseleave', () => removeHighlight('results-table'));
-    safeAddListener('doe-import-results-btn',  'mouseenter', () => applyHighlight('doe-results-table', 'objective'));
-    safeAddListener('doe-import-results-btn',  'mouseleave', () => removeHighlight('doe-results-table'));
-    safeAddListener('import-results-btn',      'mouseenter', () => applyHighlight('results-table', 'objective'));
-    safeAddListener('import-results-btn',      'mouseleave', () => removeHighlight('results-table'));
-
-    safeAddListener('doe-export-features-btn', 'click', () => {
-        if (!cedos.suggestionSnapshots.doe?.length) return;
-        const rows  = document.querySelectorAll('#doe-results-body tr');
-        if (rows.length === 0) return;
-        const feats = Object.keys(cedos.suggestionSnapshots.doe[0]);
-        const exportArr = Array.from(rows).map(tr =>
-            Array.from(tr.querySelectorAll('td')).slice(0, feats.length).map(td => td.textContent.trim())
-        );
-        exportData(exportArr, feats);
-    });
-
-    safeAddListener('export-features-btn', 'click', () => {
-        if (!cedos.suggestionSnapshots.bo?.length) return;
-        const rows     = document.querySelectorAll('#results-table-body tr');
-        if (rows.length === 0) return;
-        const featCols = window.currentColumns.filter(c => window.columnRoles[c] === 'feature');
-        const exportArr = Array.from(rows).map(tr =>
-            Array.from(tr.querySelectorAll('td')).slice(0, featCols.length).map(td => td.textContent.trim())
-        );
-        exportData(exportArr, featCols);
-    });
-
-    safeAddListener('doe-import-results-btn', 'click', () => document.getElementById('doe-import-results-input').click());
-    safeAddListener('doe-import-results-input', 'change', (e) =>
-        handleResultsImport(e, 'doe-results-table', window.currentDoEObjectives.map(o => o.name), false)
-    );
-
-    safeAddListener('import-results-btn',   'click', () => document.getElementById('import-results-input').click());
-    safeAddListener('import-results-input', 'change', (e) =>
-        handleResultsImport(e, 'results-table', window.currentColumns.filter(c => window.columnRoles[c] === 'objective'), true)
-    );
+        safeAddListener(importButton, 'click', () => input.click());
+        safeAddListener(input.id, 'change', event => handleResultsImport(event, table, commitButton));
+    }
 }
 
-function handleResultsImport(e, tableId, expectedObjCols, autoCommit) {
+// Use the displayed column order. TransBO also shows a sequence number,
+// fixed Prior targets and other dataset columns outside the experiment fields.
+function proposalColumns(table, role) {
+    const row = table.tBodies[0].rows[0];
+    if (!row) return [];
+    const fields = [];
+    const selector = role === 'feature' ? '.feat-input-cell, .tbo-feat-cell' : '.obj-input-cell, .tbo-obj-cell';
+    for (const cell of row.querySelectorAll(selector)) {
+        const index = cell.cellIndex;
+        const header = table.tHead.rows[0].cells[index];
+        let name = header.textContent.trim();
+        if (table.id === 'tbo-results-table') name = header.firstChild.textContent.trim();
+        if (table.id === 'results-table') {
+            if (role === 'objective') name = name.replace(/ \(Result\)$/, '');
+            if (role === 'feature' && window.boFeatureConfigs[name]?.included === false) continue;
+        }
+        fields.push({index, name});
+    }
+    return fields;
+}
+
+function handleResultsImport(e, table, commitButton) {
     const file = e.target.files[0];
     if (!file) return;
     e.target.value = '';
@@ -857,21 +827,26 @@ function handleResultsImport(e, tableId, expectedObjCols, autoCommit) {
             if (records.length < 2) throw new Error('CSV needs a header and at least one result row.');
             const headers = records[0].map(value => value.trim());
             if (new Set(headers).size !== headers.length) throw new Error('CSV headers must be unique.');
-            const table = document.getElementById(tableId);
             const tableRows = Array.from(table.querySelectorAll('tbody tr'));
             const dataRows = records.slice(1).filter(row => row.some(value => value.trim() !== ''));
             if (dataRows.length !== tableRows.length) {
                 throw new Error(`Expected ${tableRows.length} result rows but found ${dataRows.length}. No results were changed.`);
             }
-            const tableHeaders = Array.from(table.querySelectorAll('thead th')).map(cell => cell.textContent.trim().replace(/ \(Result\)$/, ''));
-            const featureCount = tableHeaders.length - expectedObjCols.length;
-            if (featureCount < 0) throw new Error('The current result table no longer matches its objective setup.');
-            const objectiveIndices = expectedObjCols.map(name => {
-                const index = headers.findIndex(header => header === name || header === `${name} (Result)`);
-                if (index < 0) throw new Error(`Missing objective column '${name}' in the results CSV.`);
-                return index;
+            const features = proposalColumns(table, 'feature');
+            const objectives = proposalColumns(table, 'objective');
+            if (!objectives.length || (table.id === 'doe-results-table' && !window.currentDoEObjectives.length)) {
+                throw new Error('Define the objective names before importing measurements.');
+            }
+            const objectiveIndices = objectives.map(({name}) => {
+                const plain = headers.indexOf(name);
+                const decorated = headers.indexOf(`${name} (Result)`);
+                if (plain >= 0 && decorated >= 0) throw new Error(`Two columns match objective '${name}'.`);
+                const csvIndex = Math.max(plain, decorated);
+                const optional = table.id === 'results-table' && window.objectiveConfigs[name]?.included === false;
+                if (csvIndex < 0 && !optional) throw new Error(`Missing objective column '${name}' in the results CSV.`);
+                return csvIndex;
             });
-            const featureIndices = tableHeaders.slice(0, featureCount).map(name => headers.indexOf(name));
+            const featureIndices = features.map(({name}) => headers.indexOf(name));
             const hasAllFeatures = featureIndices.every(index => index >= 0);
             if (featureIndices.some(index => index >= 0) && !hasAllFeatures) {
                 throw new Error('Include all feature columns or none of them so rows can be matched safely.');
@@ -880,20 +855,23 @@ function handleResultsImport(e, tableId, expectedObjCols, autoCommit) {
             dataRows.forEach((dataRow, rowIndex) => {
                 if (dataRow.length !== headers.length) throw new Error(`CSV row ${rowIndex + 2} has a different number of columns.`);
                 const cells = Array.from(tableRows[rowIndex].querySelectorAll('td'));
-                if (cells.length !== tableHeaders.length) throw new Error('The result table changed during import.');
+                if (cells.length !== table.tHead.rows[0].cells.length) throw new Error('The result table changed during import.');
                 if (hasAllFeatures) {
                     featureIndices.forEach((csvIndex, featureIndex) => {
-                        if (dataRow[csvIndex].trim() !== cells[featureIndex].textContent.trim()) {
+                        if (dataRow[csvIndex].trim() !== cells[features[featureIndex].index].textContent.trim()) {
                             throw new Error(`Feature values in CSV row ${rowIndex + 2} do not match experiment ${rowIndex + 1}. Check row order.`);
                         }
                     });
                 }
                 objectiveIndices.forEach((csvIndex, objectiveIndex) => {
+                    if (csvIndex < 0) return;
                     const value = dataRow[csvIndex].trim();
-                    const cell = cells[featureCount + objectiveIndex];
-                    if ((value === '' || value === 'N/D') && cell.textContent.trim() === 'N/D') return;
+                    const {name, index} = objectives[objectiveIndex];
+                    const cell = cells[index];
+                    if (table.id === 'results-table' && window.objectiveConfigs[name]?.included === false
+                        && (value === '' || value === 'N/D') && cell.textContent.trim() === 'N/D') return;
                     if (!value || !Number.isFinite(Number(value))) {
-                        throw new Error(`Objective '${expectedObjCols[objectiveIndex]}' in CSV row ${rowIndex + 2} must be a finite number.`);
+                        throw new Error(`Objective '${name}' in CSV row ${rowIndex + 2} must be a finite number.`);
                     }
                     updates.push([cell, value]);
                 });
@@ -905,10 +883,10 @@ function handleResultsImport(e, tableId, expectedObjCols, autoCommit) {
                 cell.dispatchEvent(new Event('input', { bubbles: true }));
             });
             alert(`Imported measured results for ${dataRows.length} experiments.`);
-            if (autoCommit) {
+            if (commitButton) {
                 setTimeout(() => {
                     if (!cedos.isRevisionCurrent(revision)) return;
-                    const commitBtn = document.getElementById('commit-suggestions-btn');
+                    const commitBtn = document.getElementById(commitButton);
                     if (commitBtn && !commitBtn.disabled) commitBtn.click();
                 }, 100);
             }

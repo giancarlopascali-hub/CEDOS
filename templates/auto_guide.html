@@ -52,16 +52,24 @@
 
     <h2>3. Return a measured batch</h2>
     <ol>
-        <li>With folder output, open the new <code>Proposal_...csv</code> in your proposal folder. It lists the adjustable features and a <code>row_id</code> for each experiment. In TransBO, run the batch under the fixed Prior Targets shown in the optimizer. CEDOS records those targets on the dataset rows.</li>
-        <li>In your results folder, open the matching <code>Results_...csv.example</code> file. Keep the row IDs and enter each measured objective value under its original column name.</li>
-        <li>With folder input, save a copy as the same filename without <code>.example</code>, ending in <code>.csv</code>. An analyzer may also supply its own CSV filename if the file contains the exact row IDs and objective columns of the current batch. Place one completed file in the results folder per batch. IMEX gives accepted files the <code>SENT_</code> prefix.</li>
+        <li>IMEX sends the adjustable features in the same order as <b>Export Features CSV</b>. With folder output, your instrument picks up <code>Proposal_...csv</code>. For TransBO, run the batch under the fixed Prior Targets shown in the optimizer. CEDOS records those targets in the dataset.</li>
+        <li>Run the experiments in proposal order. Have the analyzer return one row per experiment with a column for each included objective. Use the objective names as headers. A header such as <code>Yield (Result)</code> also works. IMEX matches the first measurement to the first proposal row, the second to the second, and so on.</li>
+        <li>For folder input, save the complete batch as a new or updated CSV in the results folder after IMEX sends the proposal. You may reuse the same filename. IMEX waits for the analyzer, ignores earlier files and leaves your files in place.</li>
         <li>CEDOS matches the measurements to the proposed rows and updates the shared dataset. After an optimizer batch, it checks the stopping condition. If the campaign continues, the next fit uses the updated dataset and the selected optimizer settings.</li>
     </ol>
+    <p>For example, for two proposed experiments with objectives Yield and Purity, the complete analyzer file can be as simple as this.</p>
+    <pre>Yield,Purity
+72.5,97.1
+84.0,96.3</pre>
+    <p>IMEX checks the row count, column names and measured values before sending the batch. If a row or value is missing, the activity log explains what to correct. Save the corrected file again. To check the order as well, include all the exported feature columns with their original values. With objectives alone, a change in row order cannot be detected.</p>
+    <p>In manual DoE, BO and TransBO, use <b>Import Results CSV</b> below the proposal table to load the same file. Confirm row order when prompted. BO and TransBO add the measured rows to the main dataset. In DoE, review the table and choose <b>Add all to Main Dataset</b>.</p>
 
     <h3>Messages for Serial, Network and USB</h3>
-    <p>IMEX sends one UTF-8 JSON object per proposal. The instrument can read <code>campaign_id</code>, <code>proposal_id</code>, the ordered <code>row_ids</code>, the <code>features_only</code> settings for each run, and <code>objective_names</code>. The full <code>rows</code> also carry the fixed Prior conditions. For readout, echo both identifiers and include one result per proposed row, using the dataset's objective names. For example, a batch with one row and an objective named Yield could return this message.</p>
-    <pre>{"campaign_id":"campaign-1","proposal_id":"batch-1","rows":[{"row_id":"row-1","Yield":7.5}]}</pre>
-    <p>Terminate each JSON message with a newline for serial, TCP and USB. A TCP sender can also close the connection after one complete message. UDP uses one complete JSON object per datagram. An instrument that uses a proprietary command format needs its control software to translate these messages or exchange CSV files.</p>
+    <p>For direct connections, IMEX sends the ordered feature values as a UTF-8 JSON message. For example, a two-run proposal could look like this.</p>
+    <pre>{"features_only":[{"Temperature":25},{"Temperature":35}]}</pre>
+    <p>The analyzer can send the CSV above or a JSON list of measured rows in the same order. IMEX also accepts a list inside a <code>rows</code> field.</p>
+    <pre>[{"Yield":72.5,"Purity":97.1},{"Yield":84.0,"Purity":96.3}]</pre>
+    <p>For serial, TCP and USB, end a JSON message with a newline or a CSV batch with a blank line. A TCP sender can also close the connection after the full batch. For UDP, send the complete batch in one datagram.</p>
     <div class="note">The activity log reports rejected readouts and delivery errors. IMEX retries an interrupted upload and keeps delivery receipts across restarts. If it reports an unconfirmed instrument delivery, check whether the hardware ran the batch before starting a new campaign.</div>
 
     <h2>4. Finish or stop</h2>

@@ -1,7 +1,7 @@
 """Identified local Auto/IMEX handoff and folder transport regression checks."""
 
 import csv
-from pathlib import Path
+import json
 
 import pytest
 
@@ -90,8 +90,14 @@ def test_hosted_urls_have_independent_campaigns_and_export_is_public(client, mon
     assert client.post("/export", json={"columns": ["x"], "data": [[1]]}).status_code == 200
 
 
-def test_folder_round_trip_preserves_identity_and_requires_merge_ack(client, tmp_path):
+@pytest.mark.parametrize("optimizer", ["doe", "bo", "tbo"])
+def test_folder_round_trip_preserves_identity_and_requires_merge_ack(client, tmp_path, optimizer):
     proposed = proposal()
+    proposed["optimizer"] = optimizer
+    if optimizer == "tbo":
+        proposed["columns"].insert(0, "context")
+        for row in proposed["rows"]:
+            row["context"] = "target A"
     assert client.post("/auto/proposal", json=proposed).status_code == 200
 
     def requester(method, path, payload=None):
@@ -106,22 +112,18 @@ def test_folder_round_trip_preserves_identity_and_requires_merge_ack(client, tmp
     proposal_csv = next((tmp_path / "proposals").glob("Proposal_*.csv"))
     with proposal_csv.open(newline="", encoding="utf-8") as handle:
         exported = list(csv.DictReader(handle))
-    assert [row["row_id"] for row in exported] == ["row-1", "row-2"]
-    assert [row["Temperature"] for row in exported] == ["25", "35"]
-
-    example = next((tmp_path / "results").glob("Results_*.csv.example"))
-    result_path = example.with_suffix("")
-    with result_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["row_id", "Yield"])
-        writer.writeheader()
-        writer.writerows(results()["rows"])
-    bridge.poll_once()
-    assert not result_path.exists()
-    assert (tmp_path / "results" / f"SENT_{result_path.name}").exists()
+    assert exported == [{"Temperature":"25"}, {"Temperature":"35"}]
+    assert list((tmp_path / "proposals").iterdir()) == [proposal_csv]
+    assert not list((tmp_path / "results").iterdir())
+    result_path = tmp_path / "results" / "Instrument output.CSV"
+    result_path.write_text("Yield\n0.4\n0.8\n", encoding="utf-8")
+    assert bridge.poll_once()
+    assert list((tmp_path / "results").iterdir()) == [result_path]
+    assert result_path.read_text(encoding="utf-8") == "Yield\n0.4\n0.8\n"
 
     fetched = client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1")
     assert fetched.status_code == 200
-    assert [row["row_id"] for row in fetched.get_json()["rows"]] == ["row-1", "row-2"]
+    assert fetched.json["rows"] == [{"row_id":"row-1", "Yield":"0.4"}, {"row_id":"row-2", "Yield":"0.8"}]
     assert client.post("/auto/proposal", json=proposal(batch="proposal-2")).status_code == 409
     assert client.post("/auto/results/proposal-1/ack",
                        json={"campaign_id": "campaign-1"}).status_code == 200
@@ -174,7 +176,20 @@ def test_cross_campaign_stale_and_conflicting_measurements_are_rejected(client):
     assert client.post("/auto/proposal", json=proposal(campaign="other")).status_code == 200
 
 
-def test_folder_keeps_bad_result_file_for_correction(client, tmp_path):
+@pytest.mark.parametrize("contents, explanation", [
+    ("Yield\n0.3\n", "Expected 2"),
+    ("Yield\n0.3\n0.4\n0.5\n", "Expected 2"),
+    ("Temperature,Yield\n25,1\n35,\n", "finite number"),
+    ("Yield\nNaN\n0.4\n", "finite number"),
+    ("Yield\n1.3\ninf\n", "finite number"),
+    ("Yield\n1.3\n1_0\n", "finite number"),
+    ("Other\n3\n4\n", "missing objective"),
+    ("Yield,Yield\n1,2\n3,4\n", "duplicate column"),
+    ("Yield\n1,2\n3\n", "columns"),
+    ("Temperature,Yield\n35,1\n25,2\n", "Check the row order"),
+    ("row_id,Yield\nrow-1,0.5\nwrong-row,0.8\n", "row IDs must match"),
+])
+def test_folder_keeps_bad_result_file_for_correction(client, tmp_path, contents, explanation):
     client.post("/auto/proposal", json=proposal())
 
     def requester(method, path, payload=None):
@@ -185,13 +200,16 @@ def test_folder_keeps_bad_result_file_for_correction(client, tmp_path):
     bridge = FolderBridge("http://unused", tmp_path / "proposals", tmp_path / "results",
                           requester=requester, logger=logs.append)
     bridge.poll_once()
-    example = next((tmp_path / "results").glob("Results_*.csv.example"))
-    result_path = Path(str(example).removesuffix(".example"))
-    result_path.write_text("row_id,Yield\nrow-1,0.5\nwrong-row,0.8\n", encoding="utf-8")
+    result_path = tmp_path / "results" / "machine.csv"
+    result_path.write_text(contents, encoding="utf-8")
     assert bridge.poll_once() is False
     assert result_path.exists()
-    assert any("row IDs must match" in line for line in logs)
+    assert any(explanation in line for line in logs)
     assert client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1").status_code == 202
+    result_path.write_text("\ufeffYield (Result),Temperature\n0.25,25\n0,35\n", encoding="utf-8")
+    assert bridge.poll_once()
+    response = client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1")
+    assert response.json["rows"] == [{"row_id":"row-1","Yield":"0.25"}, {"row_id":"row-2","Yield":"0"}]
 
 
 def test_instrument_named_csv_matches_batch_and_moved_proposals_are_not_redispatched(client, tmp_path):
@@ -214,10 +232,88 @@ def test_instrument_named_csv_matches_batch_and_moved_proposals_are_not_redispat
     assert bridge.poll_once() and not exported.exists()
     (tmp_path / "in" / "Results_analyzer.csv").write_text("row_id,Yield\nrow-2,8\nrow-1,6\n")
     assert bridge.poll_once()
-    assert not (tmp_path / "in" / "Results_analyzer.csv").exists()
-    assert len(list((tmp_path / "in").glob("SENT_Results_*.csv"))) == 1
+    assert [p.name for p in (tmp_path / "in").iterdir()] == ["Results_analyzer.csv"]
     response = client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1")
     assert response.json["rows"] == [{"row_id":"row-1","Yield":"6"}, {"row_id":"row-2","Yield":"8"}]
+
+
+def test_wait_for_new_csv_restart_and_filename_reuse(client, tmp_path):
+    def requester(method, path, payload=None):
+        response = client.open(path, method=method, json=payload)
+        return response.status_code, response.get_json(silent=True)
+
+    def connect():
+        return FolderBridge("http://unused", tmp_path / "out", tmp_path / "in", requester=requester)
+
+    bridge = connect()
+    analyzer = tmp_path / "in" / "measure.csv"
+    analyzer.write_text("Yield\n9\n10\n")
+    for batch, values in [("first", ["1.2", "2.8"]), ("second", ["3.1", "4.3"])]:
+        assert client.post("/auto/proposal", json=proposal(batch=batch)).status_code == 200
+        assert bridge.poll_once() and connect().poll_once()
+        assert client.get("/auto/status").json["status"] == "dispatched"
+        analyzer.write_text("Yield\n" + "\n".join(values) + "\n")
+        extra = tmp_path / "in" / "another.csv"
+        extra.write_text("Yield\n20\n40\n")
+        assert not bridge.poll_once()
+        assert client.get("/auto/status").json["status"] == "dispatched"
+        extra.unlink()
+        assert connect().poll_once()
+        reply = client.get(f"/auto/results?campaign_id=campaign-1&proposal_id={batch}")
+        assert [row["Yield"] for row in reply.json["rows"]] == values
+        assert client.post(f"/auto/results/{batch}/ack", json={"campaign_id":"campaign-1"}).status_code == 200
+
+
+@pytest.mark.parametrize("frame", [
+    b'{"rows":[{"Yield":0,"Purity":8.1},{"Purity":6,"Yield":7}]}',
+    b'[{"Yield":0,"Purity":8.1},{"Yield":7,"Purity":6}]',
+    b'Purity (Result),Yield\r\n8.1,0\r\n6,7\r\n',
+])
+def test_device_handles_ordered_objectives_without_files_and_retries(client, tmp_path, frame):
+    batch = proposal()
+    batch["columns"].extend(["Solvent", "Purity"])
+    batch["objective_names"].append("Purity")
+    for row in batch["rows"]:
+        row.update(Solvent="a,b", Purity="")
+    for row in batch["features_only"]:
+        row["Solvent"] = "a,b"
+    assert client.post("/auto/proposal", json=batch).status_code == 200
+    sends = []
+    offline = True
+
+    def requester(method, path, payload=None):
+        if path == "/auto/results" and offline:
+            raise OSError("temporary connection problem")
+        response = client.open(path, method=method, json=payload)
+        return response.status_code, response.get_json(silent=True)
+
+    def send(data, begin):
+        begin()
+        sends.append(json.loads(data))
+
+    def connect():
+        return FolderBridge("http://unused", tmp_path/"out", tmp_path/"in", requester=requester,
+                            sender=send, instrument_csv=False)
+
+    bridge = connect()
+    assert bridge.poll_once()
+    assert sends == [{"features_only":batch["features_only"]}]
+    for bad in [b'{"rows":[{"Yield":1}]}', b'[{"Yield":1},{"Yield":2}]',
+                b'[{"Temperature":25,"Yield":0,"Purity":1},{"Temperature":35,"Yield":7,"Purity":2}]',
+                b'{"campaign_id":"another","rows":[{"Yield":0,"Purity":1},{"Yield":7,"Purity":2}]}']:
+        with pytest.raises(ValueError):
+            bridge.stage_incoming_result(bad)
+    bridge.stage_incoming_result(frame)
+    assert not bridge.poll_once()
+    offline = False
+    assert connect().poll_once()
+    assert not (tmp_path/"in").exists() and not (tmp_path/"out").exists()
+    assert len(sends) == 1
+    reply = client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1")
+    assert reply.json["rows"] == [
+        {"row_id":"row-1", "Yield":"0", "Purity":"8.1"},
+        {"row_id":"row-2", "Yield":"7", "Purity":"6"},
+    ]
 
 
 def test_idle_private_polls_do_not_reserve_server_slots(client, monkeypatch):

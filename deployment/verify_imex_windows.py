@@ -45,9 +45,10 @@ def proposal():
     return {
         "campaign_id": "release-check", "proposal_id": "batch-1", "optimizer": "bo",
         "dataset_rev": 1, "config_rev": 1, "columns": ["x", "y"], "objective_names": ["y"],
-        "suggestions": [{"x": 2}], "features_only": [{"x": 2}],
-        "rows": [{"row_id": "row-1", "x": 2, "y": ""}],
+        "suggestions": [{"x": 2}, {"x": 5}], "features_only": [{"x": 2}, {"x": 5}],
+        "rows": [{"row_id": "row-1", "x": 2, "y": ""}, {"row_id": "row-2", "x": 5, "y": ""}],
     }
+
 
 def check_exchange(exe, server, client, folder, key):
     headers = {"X-CEDOS-Exchange": key}
@@ -55,17 +56,20 @@ def check_exchange(exe, server, client, folder, key):
     command = [exe, "--once", "--server", server + "/#imex=" + key,
                "--proposals-dir", folder / "proposals", "--results-dir", folder / "results"]
     subprocess.run(command, check=True, timeout=45)
-    proposal_csv, = (folder / "proposals").glob("Proposal_*.csv")
+    proposal_csv, = (folder / "proposals").iterdir()
+    assert proposal_csv.suffix == ".csv"
     with proposal_csv.open(encoding="utf-8", newline="") as handle:
-        assert list(csv.DictReader(handle)) == [{"row_id": "row-1", "x": "2"}]
-    template, = (folder / "results").glob("Results_*.csv.example")
-    result = template.with_suffix("")
-    result.write_text("row_id,y\nrow-1,7.5\n", encoding="utf-8")
+        assert list(csv.DictReader(handle)) == [{"x": "2"}, {"x": "5"}]
+    assert not list((folder / "results").iterdir())
+    result = folder / "results" / "Analyzer.csv"
+    result.write_text("y\n7.5\n3.1\n", encoding="utf-8")
     subprocess.run(command, check=True, timeout=45)
-    assert result.with_name("SENT_" + result.name).is_file()
+    assert list((folder / "results").iterdir()) == [result]
+    assert result.read_text(encoding="utf-8") == "y\n7.5\n3.1\n"
     reply = client.get("/auto/results", query_string={"campaign_id": "release-check", "proposal_id": "batch-1"},
                        headers=headers)
-    assert reply.status_code == 200 and reply.json["rows"] == [{"row_id": "row-1", "y": "7.5"}]
+    assert reply.status_code == 200 and reply.json["rows"] == [
+        {"row_id": "row-1", "y": "7.5"}, {"row_id": "row-2", "y": "3.1"}]
 
 
 def check_connection_controls(server, folder, client):
@@ -122,17 +126,15 @@ def check_connection_controls(server, folder, client):
                 peer, _ = hardware.accept()
                 with peer, peer.makefile("rb") as stream:
                     batch = json.loads(stream.readline())
-                assert batch["row_ids"] == ["row-1"] and batch["features_only"] == [{"x": 2}]
-                result = dict(campaign_id=batch["campaign_id"], proposal_id=batch["proposal_id"],
-                              rows=[dict(row_id="row-1", y=7.5)])
+                assert batch == {"features_only": [{"x": 2}, {"x": 5}]}
                 # The analyzer may immediately correct an invalid instrument reply.
-                bad = dict(result, rows=[dict(row_id="row-1", x=3, y=99)])
-                analyzer.sendto(json.dumps(bad).encode(), readout_address)
-                analyzer.sendto(json.dumps(result).encode(), readout_address)
-                query = dict(campaign_id=batch["campaign_id"], proposal_id=batch["proposal_id"])
+                analyzer.sendto(b'{"rows":[{"x":3,"y":99},{"x":5,"y":8}]}\n', readout_address)
+                analyzer.sendto(b"y\n7.5\n3.1\n", readout_address)
+                query = dict(campaign_id="release-check", proposal_id="batch-1")
                 def received():
                     response = client.get("/auto/results", headers=headers, query_string=query)
-                    return response.status_code == 200 and response.json["rows"] == [{"row_id":"row-1", "y":"7.5"}]
+                    return response.status_code == 200 and response.json["rows"] == [
+                        {"row_id": "row-1", "y": "7.5"}, {"row_id": "row-2", "y": "3.1"}]
                 wait_until(received, "measurement from UDP readout")
                 wait_until(lambda: "changes proposed x" in form.activity.get("1.0", "end"), "rejected readout in activity log")
                 form.connect_button.invoke()

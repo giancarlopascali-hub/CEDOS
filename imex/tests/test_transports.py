@@ -11,7 +11,7 @@ import usb.core
 import usb.util
 
 from imex.cedos_imex import FolderBridge
-from imex.transports import Instruments, NetworkInput, network_sender
+from imex.transports import Instruments, Lines, NetworkInput, network_sender
 
 
 def receive(read):
@@ -47,8 +47,20 @@ def test_tcp_input_accepts_partial_lines_multiple_messages_and_eof():
             peer.sendall(b':1}\n{"x":2}\n{"x":3}')
             assert receive(listener.read) == [b'{"x":1}', b'{"x":2}']
         assert receive(listener.read) == [b'{"x":3}']
+        with socket.create_connection(listener.socket.getsockname()) as peer:
+            peer.sendall(b'Yield\r\n4.7\r\n8.2')
+        assert receive(listener.read)[0].splitlines() == [b"Yield", b"4.7", b"8.2"]
     finally:
         listener.close()
+
+
+def test_csv_frames_wait_for_the_complete_batch():
+    lines = Lines()
+    assert lines.feed(b"Yield,Z\r\n2,1.3\r\n3,") == []
+    assert lines.feed(b"1.5\r\n") == []
+    frames = lines.feed(b'\r\n[{"Yield":4}]\n')
+    assert frames[0].splitlines() == [b"Yield,Z", b"2,1.3", b"3,1.5"]
+    assert json.loads(frames[1]) == [{"Yield":4}]
 
 
 def test_serial_shared_handle_and_incremental_read(monkeypatch):
@@ -120,7 +132,7 @@ def test_usb_both_endpoints_selection_timeouts_and_cleanup(monkeypatch):
 
 
 def test_delivery_receipt_survives_restart_and_uncertain_writes(tmp_path):
-    proposal = dict(campaign_id="campaign", proposal_id="p1")
+    proposal = {"features_only": [{"x": 2}]}
     writes = []
 
     def send(data, begin):
@@ -130,8 +142,8 @@ def test_delivery_receipt_survives_restart_and_uncertain_writes(tmp_path):
     def bridge(sender):
         return FolderBridge("http://localhost", tmp_path, tmp_path, sender=sender)
 
-    bridge(send)._send_once(proposal, "batch")
-    bridge(send)._send_once(proposal, "batch")
+    bridge(send)._send_once(proposal, "batch", "p1")
+    bridge(send)._send_once(proposal, "batch", "p1")
     assert writes == [proposal]
 
     def interrupted(data, begin):
@@ -139,15 +151,15 @@ def test_delivery_receipt_survives_restart_and_uncertain_writes(tmp_path):
         raise OSError("device disconnected")
 
     with pytest.raises(OSError):
-        bridge(interrupted)._send_once(proposal, "uncertain")
+        bridge(interrupted)._send_once(proposal, "uncertain", "p2")
     with pytest.raises(ValueError, match="Unconfirmed delivery"):
-        bridge(send)._send_once(proposal, "uncertain")
+        bridge(send)._send_once(proposal, "uncertain", "p2")
     assert writes == [proposal]
 
     def offline(data, begin):
         raise OSError("connection refused before writing")
 
     with pytest.raises(OSError):
-        bridge(offline)._send_once(proposal, "retry")
-    bridge(send)._send_once(proposal, "retry")
+        bridge(offline)._send_once(proposal, "retry", "p3")
+    bridge(send)._send_once(proposal, "retry", "p3")
     assert writes == [proposal, proposal]

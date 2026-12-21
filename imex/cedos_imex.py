@@ -7,7 +7,6 @@ import csv
 import hashlib
 import io
 import json
-import math
 import os
 import re
 import sys
@@ -17,6 +16,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+if __package__:
+    from .measurements import csv_results, instrument_results
+else:
+    from measurements import csv_results, instrument_results
 
 
 def connection_parts(server):
@@ -62,7 +66,7 @@ def api_request(server: str, method: str, path: str, payload=None):
 
 def _csv_text(fieldnames, rows):
     output = io.StringIO(newline="")
-    writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\n")
+    writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\r\n")
     writer.writeheader()
     writer.writerows(rows)
     return output.getvalue()
@@ -71,7 +75,7 @@ def _csv_text(fieldnames, rows):
 def _write_once(path: Path, content: str):
     """Atomically create a dispatch file, accepting byte-identical retries."""
     if path.exists():
-        if path.read_text(encoding="utf-8") != content:
+        if path.read_bytes() != content.encode("utf-8"):
             raise ValueError(f"Existing {path.name} differs from this proposal; inspect it before retrying.")
         return False
     temp_name = None
@@ -98,82 +102,144 @@ def _stem(campaign_id: str, proposal_id: str):
 
 
 class FolderBridge:
+    """Pair one dispatched CEDOS batch with one complete instrument readout."""
+
     def __init__(self, server: str, proposals_dir: Path, results_dir: Path,
-                 *, requester=None, logger=print, sender=None, journal_dir=None, instrument_csv=False):
+                 *, requester=None, logger=print, sender=None, journal_dir=None, instrument_csv=True):
         self.server = server
         self.proposals_dir = Path(proposals_dir)
-        self.results_dir = Path(results_dir)
-        self.journal_dir = Path(journal_dir) if journal_dir else self.proposals_dir
-        self.proposals_dir.mkdir(parents=True, exist_ok=True)
-        self.results_dir.mkdir(parents=True, exist_ok=True)
+        self.results_dir = Path(results_dir) if instrument_csv else None
+        if journal_dir is None:
+            fingerprint = hashlib.sha256(repr(connection_parts(server)).encode()).hexdigest()
+            journal_dir = self.proposals_dir.parent / ".bridge" / fingerprint
+        self.journal_dir = Path(journal_dir)
         self.journal_dir.mkdir(parents=True, exist_ok=True)
-        self.requester = requester or (lambda method, path, payload=None: api_request(self.server, method, path, payload))
+        if sender is None:
+            self.proposals_dir.mkdir(parents=True, exist_ok=True)
+        if self.results_dir is not None:
+            self.results_dir.mkdir(parents=True, exist_ok=True)
+        self._request = requester or (lambda method, path, payload=None: api_request(self.server, method, path, payload))
         self.sender = sender
-        self.instrument_csv = instrument_csv
         self.log = logger
-        self._reported_errors = set()
-
-    def _request(self, method, path, payload=None):
-        return self.requester(method, path, payload)
-
-    def _report_once(self, key, message):
-        if key not in self._reported_errors:
-            self._reported_errors.add(key)
-            self.log(message)
+        self.active = None
+        self.before = {}
+        self._last_error = None
 
     def poll_once(self):
-        okay = True
         try:
-            self.process_proposal()
+            status, state = self._request("GET", "/auto/status")
+            if status != 200 or not isinstance(state, dict):
+                raise RuntimeError(f"Could not check CEDOS. HTTP {status}. Check the connection URL.")
+            if state["status"] in ("pending", "leased"):
+                if not self.process_proposal():
+                    return True
+            elif state["status"] == "dispatched":
+                self._resume(state)
+            else:
+                self.active = None
+                self._last_error = None
+                return True
+            self.process_results()
         except Exception as exc:
-            okay = False
-            self._report_once(("proposal", str(exc)), f"Proposal exchange: {exc}")
-        try:
-            _, result_errors = self.process_results()
-            okay = okay and not result_errors
-        except Exception as exc:
-            okay = False
-            self._report_once(("results", str(exc)), f"Result exchange: {exc}")
-        return okay
+            if str(exc) != self._last_error:
+                self.log(f"Exchange needs attention: {exc}")
+                self._last_error = str(exc)
+            return False
+        self._last_error = None
+        return True
 
     def process_proposal(self):
         status, proposal = self._request("GET", "/auto/proposal")
         if status == 204:
             return False
         if status != 200 or not isinstance(proposal, dict):
-            raise RuntimeError(f"CEDOS returned HTTP {status} while fetching a proposal: {proposal}")
-        campaign_id = proposal["campaign_id"]
-        proposal_id = proposal["proposal_id"]
+            raise RuntimeError(f"CEDOS returned HTTP {status} while fetching a proposal.")
+        campaign_id, proposal_id = proposal["campaign_id"], proposal["proposal_id"]
         stem = _stem(campaign_id, proposal_id)
         try:
             self._stage_proposal(proposal, stem)
-            if self.sender:
-                self._send_once(proposal, stem)
+            self._resume(proposal)
         except Exception:
-            # A failed local write must not consume the server proposal.
             try:
                 self._request("POST", f"/auto/proposal/{proposal_id}/release",
                               {"campaign_id": campaign_id})
             except Exception:
-                pass
+                pass  # The lease will expire if the server is temporarily unavailable.
             raise
-        # If ACK fails after the file is written, the lease expires and the
-        # same file is verified on retry, avoiding a second hardware dispatch.
         status, body = self._request("POST", f"/auto/proposal/{proposal_id}/ack",
                                      {"campaign_id": campaign_id})
         if status != 200:
             raise RuntimeError(f"CEDOS did not acknowledge proposal {proposal_id}: HTTP {status}, {body}")
         self.log(f"Proposal sent: {proposal_id}" if self.sender else
                  f"Proposal ready: {self.proposals_dir / ('Proposal_' + stem + '.csv')}")
+        self.log(f"Waiting for {len(proposal['row_ids'])} result rows in proposal order. "
+                 f"Objectives: {', '.join(proposal['objective_names'])}.")
         return True
 
-    def _send_once(self, proposal, stem):
-        wire = json.dumps(proposal, allow_nan=False, ensure_ascii=False).encode("utf-8") + b"\n"
-        self._deliver_once(stem, proposal["proposal_id"], lambda begin: self.sender(wire, begin))
+    def _stage_proposal(self, proposal, stem):
+        ids = proposal["row_ids"]
+        features = proposal["features_only"]
+        if len(ids) != len(features) or not features:
+            raise ValueError("Proposal and feature row counts differ.")
+        names = [name for name in proposal["columns"] if name in features[0]
+                 and name not in proposal["objective_names"] and name != "row_id"]
+        if not names:
+            raise ValueError("Proposal contains no feature columns.")
+        rows = []
+        for key, row in zip(ids, features):
+            if row.get("row_id", key) != key or row.keys() - {"row_id"} != set(names):
+                raise ValueError("The proposed feature rows do not match the batch.")
+            rows.append({name: row[name] for name in names})
+
+        # Only IMEX and CEDOS need the identifiers. Keep the full mapping outside
+        # the directories watched by the hardware and the analyzer.
+        manifest = {key: proposal[key] for key in ("campaign_id", "proposal_id", "optimizer",
+                    "dataset_rev", "config_rev", "columns", "objective_names", "row_ids")}
+        manifest["feature_names"] = names
+        manifest["proposed_rows"] = {row["row_id"]: row for row in proposal["rows"]}
+        path = self.journal_dir / f"Proposal_{stem}.json"
+        if not path.exists() or not (self.journal_dir / f"{stem}.sent").exists():
+            _write_once(path, json.dumps(manifest, sort_keys=True) + "\n")
+        if self.sender:
+            self._send_once({"features_only": rows}, stem, proposal["proposal_id"])
+            return
+
+        csv_path = self.proposals_dir / f"Proposal_{stem}.csv"
+
+        def write_folder(begin):
+            begin()
+            try:
+                _write_once(csv_path, _csv_text(names, rows))
+            except (ValueError, OSError):
+                (self.journal_dir / f"{stem}.sending").unlink(missing_ok=True)
+                raise
+
+        self._deliver_once(stem, proposal["proposal_id"], write_folder)
+
+    def _send_once(self, message, stem, proposal_id):
+        wire = json.dumps(message, allow_nan=False, ensure_ascii=False).encode("utf-8") + b"\n"
+        self._deliver_once(stem, proposal_id, lambda begin: self.sender(wire, begin))
+
+    def _files(self):
+        if self.results_dir is None:
+            return {}
+        files = {}
+        for path in self.results_dir.iterdir():
+            if path.suffix.lower() != ".csv" or path.name.startswith(("~$", ".")):
+                continue
+            if path.parent == self.proposals_dir and path.name.startswith("Proposal_"):
+                continue
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            if path.is_file():
+                files[path.name] = [stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+        return files
 
     def _deliver_once(self, stem, proposal_id, deliver):
-        # A lease can be reissued after pickup but before the HTTP acknowledgement.
-        # Share the receipt across hardware modes, including after a restart.
+        # The receipt survives a lost HTTP acknowledgement. Take the folder
+        # snapshot immediately before publishing the CSV or writing to a device.
         marker = self.journal_dir / f"{stem}.sending"
         receipt = marker.with_suffix(".sent")
         if receipt.exists():
@@ -183,11 +249,12 @@ class FolderBridge:
             pass
 
         def begin_write():
+            snapshot = json.dumps({"folder": str(self.results_dir), "files": self._files()})
             try:
-                with marker.open("xb") as handle:
+                with marker.open("x", encoding="utf-8") as handle:
                     if receipt.exists():
                         raise AlreadySent
-                    handle.write(b"delivery started\n")
+                    handle.write(snapshot)
                     handle.flush()
                     os.fsync(handle.fileno())
             except FileExistsError:
@@ -200,194 +267,95 @@ class FolderBridge:
             return
         os.replace(marker, receipt)
 
-    def stage_incoming_result(self, frame):
-        result = json.loads(frame)
-        if not isinstance(result, dict) or not all(isinstance(result.get(k), str) for k in ("campaign_id", "proposal_id")):
-            raise ValueError("Result messages need campaign_id, proposal_id and rows.")
-        stem = _stem(result["campaign_id"], result["proposal_id"])
-        manifest_path = self.journal_dir / f"Proposal_{stem}.json"
-        if not manifest_path.is_file():
-            raise ValueError("The result identifies an unknown proposal.")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if any(result[k] != manifest[k] for k in ("campaign_id", "proposal_id")):
-            raise ValueError("The result identifiers differ from the proposal.")
-        rows = result.get("rows")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise ValueError("Result rows must be a list of measurements.")
-        allowed = {"row_id", *manifest["columns"]}
-        if any(row.keys() - allowed for row in rows):
-            raise ValueError("Result contains an unknown column.")
-        self._validate_rows(rows, manifest, "Result")
-        if "proposed_rows" in manifest:
-            for row in rows:
-                proposed = manifest["proposed_rows"][row["row_id"]]
-                for name in row.keys() - {"row_id", *manifest["objective_names"]}:
-                    value = row[name]
-                    expected = proposed.get(name)
-                    if name in proposed and str(expected) == str(value):
-                        continue
-                    try:
-                        if name in proposed and math.isfinite(float(value)) and float(value) == float(expected):
-                            continue
-                    except (ValueError, TypeError, OverflowError):
-                        pass
-                    raise ValueError(f"Result row {row['row_id']} changes proposed {name}.")
-        names = ["row_id", *manifest["objective_names"]]
-        by_id = {row["row_id"]: row for row in rows}
-        path = self.results_dir / f"Results_{stem}.csv"
-        content = _csv_text(names, [{n: by_id[row_id][n] for n in names} for row_id in manifest["row_ids"]])
-        archived = path.with_name("SENT_" + path.name)
-        _write_once(archived if archived.exists() else path, content)
+    def _resume(self, state):
+        stem = _stem(state["campaign_id"], state["proposal_id"])
+        if self.active and self.active["stem"] == stem:
+            return
+        self.active = None
+        folder = self.journal_dir
+        path = folder / f"Proposal_{stem}.json"
+        if not path.exists():
+            # The 2.0 command-line companion stored receipts beside its proposals.
+            folder = self.proposals_dir
+            path = folder / path.name
+        receipt = folder / f"{stem}.sent"
+        if not path.is_file() or not receipt.is_file():
+            raise ValueError("This batch was sent by another bridge. Reconnect the IMEX that dispatched it.")
+        batch = json.loads(path.read_text(encoding="utf-8"))
+        if any(batch[key] != state[key] for key in ("campaign_id", "proposal_id")):
+            raise ValueError("The saved proposal does not match the active CEDOS batch.")
+        if "feature_names" not in batch:
+            # Existing 2.0 batches can still receive an objective-only file.
+            batch["feature_names"] = []
+            batch.setdefault("proposed_rows", {key: {} for key in batch["row_ids"]})
+        saved = receipt.read_text(encoding="utf-8")
+        snapshot = json.loads(saved) if saved.startswith("{") else {}
+        if snapshot.get("folder") == str(self.results_dir):
+            self.before = snapshot["files"]
+        elif self.results_dir is not None:
+            self.before = self._files()
+            self.log("Resumed with a different results folder or an older batch. Save the measurements here again.")
+        batch["stem"] = stem
+        self.active = batch
 
-    def _stage_proposal(self, proposal, stem):
-        row_ids = proposal["row_ids"]
-        feature_rows = proposal["features_only"]
-        if len(row_ids) != len(feature_rows):
-            raise ValueError("Proposal row IDs and feature rows differ in length.")
-        objectives = proposal["objective_names"]
-        columns = proposal["columns"]
-        feature_names = [name for name in columns if name not in objectives and any(
-            name in row for row in feature_rows)]
-        if not feature_names:
-            raise ValueError("Proposal contains no feature columns.")
-        rows = []
-        for row_id, feature_row in zip(row_ids, feature_rows):
-            if feature_row.get("row_id", row_id) != row_id:
-                raise ValueError("Proposal feature row ID mismatch.")
-            rows.append({"row_id": row_id, **{name: feature_row.get(name, "")
-                                               for name in feature_names}})
-        csv_path = self.proposals_dir / f"Proposal_{stem}.csv"
-        manifest_path = self.journal_dir / f"Proposal_{stem}.json"
-        result_name = f"Results_{stem}.csv"
-        manifest = {
-            "campaign_id": proposal["campaign_id"],
-            "proposal_id": proposal["proposal_id"],
-            "optimizer": proposal["optimizer"],
-            "dataset_rev": proposal["dataset_rev"],
-            "config_rev": proposal["config_rev"],
-            "row_ids": row_ids,
-            "objective_names": objectives,
-            "columns": columns,
-            "result_filename": result_name,
-        }
-        if not manifest_path.exists() or "proposed_rows" in json.loads(manifest_path.read_text(encoding="utf-8")):
-            manifest["proposed_rows"] = {row["row_id"]: row for row in proposal["rows"]}
-        _write_once(manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-        example = self.results_dir / f"{result_name}.example"
-        if not example.exists():
-            _write_once(example, _csv_text(["row_id", *objectives], [
-                {"row_id": row_id, **{name: "" for name in objectives}} for row_id in row_ids
-            ]))
-        if not self.sender:
-            def write_folder(begin):
-                begin()
-                try:
-                    _write_once(csv_path, _csv_text(["row_id", *feature_names], rows))
-                except (ValueError, OSError):
-                    # Atomic file publication failed before the CSV was available.
-                    (self.journal_dir / f"{stem}.sending").unlink(missing_ok=True)
-                    raise
-            self._deliver_once(stem, proposal["proposal_id"], write_folder)
+    def stage_incoming_result(self, frame):
+        if self.active is None:
+            raise ValueError("No dispatched batch is waiting for measurements.")
+        rows = instrument_results(frame, self.active)
+        # Buffer a validated device message privately for delivery across outages.
+        pending = self.journal_dir / f"{self.active['stem']}.pending"
+        _write_once(pending, json.dumps(rows, sort_keys=True) + "\n")
+
+    def _folder_results(self):
+        current = self._files()
+        new = [name for name, signature in current.items() if self.before.get(name) != signature]
+        if not new:
+            return None
+        # Allow the writer to finish before reading the final numeric field.
+        time.sleep(0.3)
+        if self._files() != current:
+            return None
+        candidates, issues = [], []
+        for name in new:
+            path = self.results_dir / name
+            try:
+                text = path.read_text(encoding="utf-8-sig")
+                rows = csv_results(text, self.active, name)
+            except (ValueError, OSError) as exc:
+                issues.append(str(exc))
+            else:
+                candidates.append((name, rows))
+        if self._files() != current:
+            return None
+        if len(candidates) > 1:
+            raise ValueError("Multiple new CSVs match this batch. Leave only the correct one in the results folder.")
+        if not candidates:
+            raise ValueError(" ".join(issues))
+        return candidates[0]
 
     def process_results(self):
-        sent = 0
-        errors = False
-        pending = [p for p in self.results_dir.glob("*.csv") if not p.name.startswith(("Proposal_", "SENT_"))]
-        if not pending:
-            return sent, errors
-        # Instruments may choose their own CSV filenames. Only match such a file
-        # to the currently dispatched batch and only by its complete row ID set.
-        loose = []
-        if self.instrument_csv:
-            loose = sorted(p for p in pending if not re.fullmatch(r"Results_.{1,8}_.{1,8}_[0-9a-f]{12}\.csv", p.name))
-        current = None
-        if loose:
-            status, body = self._request("GET", "/auto/status")
-            if status != 200:
-                raise ValueError(f"Cannot match instrument CSVs while CEDOS reports HTTP {status}.")
-            if body.get("status") in ("dispatched", "results_ready"):
-                current = (body["campaign_id"], body["proposal_id"])
-        for manifest_path in sorted(self.journal_dir.glob("Proposal_*.json")):
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                stem = _stem(manifest["campaign_id"], manifest["proposal_id"])
-                if (manifest_path.name != f"Proposal_{stem}.json"
-                        or manifest.get("result_filename") != f"Results_{stem}.csv"):
-                    raise ValueError(f"{manifest_path.name} has inconsistent proposal identity.")
-                result_path = self.results_dir / manifest["result_filename"]
-                if not result_path.is_file() and current == (manifest["campaign_id"], manifest["proposal_id"]):
-                    matching = []
-                    for path in loose:
-                        try:
-                            self._read_results(path, manifest)
-                        except (ValueError, UnicodeError, csv.Error, OSError) as exc:
-                            self._report_once((str(path), str(exc)), f"Waiting for matching instrument CSV: {exc}")
-                        else:
-                            matching.append(path)
-                    if len(matching) > 1:
-                        raise ValueError("Multiple instrument CSVs match this batch. Keep one in the results folder.")
-                    if matching:
-                        # Keep the batch association across lost acknowledgements.
-                        # The instrument can reuse its own filename for the next batch.
-                        matching[0].rename(result_path)
-                        self.log(f"Matched {matching[0].name} to {manifest['proposal_id']}.")
-                if not result_path.is_file():
-                    continue
-                rows = self._read_results(result_path, manifest)
-                payload = {
-                    "campaign_id": manifest["campaign_id"],
-                    "proposal_id": manifest["proposal_id"],
-                    "rows": rows,
-                }
-                status, body = self._request("POST", "/auto/results", payload)
-                if status != 200:
-                    raise RuntimeError(f"CEDOS rejected {result_path.name}: HTTP {status}, {body}")
-                sent_path = self.results_dir / f"SENT_{result_path.name}"
-                if sent_path.exists():
-                    if sent_path.read_bytes() != result_path.read_bytes():
-                        raise ValueError(f"{sent_path.name} already exists with different measurements.")
-                    result_path.unlink()
-                else:
-                    os.replace(result_path, sent_path)
-                self.log(f"Measurements accepted: {sent_path}")
-                sent += 1
-            except Exception as exc:
-                errors = True
-                self._report_once((str(manifest_path), str(exc)), f"Result exchange: {exc}")
-        return sent, errors
-
-    @staticmethod
-    def _read_results(path, manifest):
-        with path.open("r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
-            headers = reader.fieldnames or []
-            if len(headers) != len(set(headers)):
-                raise ValueError(f"{path.name} repeats a CSV column.")
-            if "row_id" not in headers or any(name not in headers for name in manifest["objective_names"]):
-                raise ValueError(f"{path.name} needs row_id and every objective column.")
-            if any(name not in set(manifest["columns"]) | {"row_id"} for name in headers):
-                raise ValueError(f"{path.name} contains an unknown dataset column.")
-            rows = list(reader)
-        FolderBridge._validate_rows(rows, manifest, path.name)
-        return rows
-
-    @staticmethod
-    def _validate_rows(rows, manifest, label):
-        expected = manifest["row_ids"]
-        actual = [row.get("row_id") for row in rows]
-        if any(not isinstance(row_id, str) for row_id in actual):
-            raise ValueError(f"{label} contains an invalid row_id.")
-        if len(rows) != len(expected) or len(set(actual)) != len(actual) or set(actual) != set(expected):
-            raise ValueError(f"{label} row IDs must match its proposal exactly.")
-        for row in rows:
-            if None in row:
-                raise ValueError(f"{label} has a row with extra CSV fields.")
-            for name in manifest["objective_names"]:
-                try:
-                    if isinstance(row.get(name), bool) or not math.isfinite(float(row.get(name))):
-                        raise ValueError
-                except (TypeError, ValueError, OverflowError):
-                    raise ValueError(f"{label} has a missing or nonnumeric {name} value.") from None
+        batch = self.active
+        if not batch:
+            return False
+        pending = self.journal_dir / f"{batch['stem']}.pending"
+        if pending.exists():
+            source = "device"
+            rows = json.loads(pending.read_text(encoding="utf-8"))
+        elif self.results_dir is not None:
+            result = self._folder_results()
+            if result is None:
+                return False
+            source, rows = result
+        else:
+            return False
+        payload = {"campaign_id": batch["campaign_id"], "proposal_id": batch["proposal_id"], "rows": rows}
+        status, body = self._request("POST", "/auto/results", payload)
+        if status != 200:
+            raise RuntimeError(f"CEDOS rejected {source}: HTTP {status}, {body}")
+        self.active = None
+        pending.unlink(missing_ok=True)
+        self.log(f"Measurements accepted from {source}: {len(rows)} rows.")
+        return True
 
 
 def desktop_exchange_folder():
@@ -409,7 +377,7 @@ def main(argv=None):
     print(f"CEDOS folder exchange: {connection_parts(args.server)[0]}")
     print(f"Proposals: {bridge.proposals_dir}")
     print(f"Results:   {bridge.results_dir}")
-    print("Fill a Results_*.csv.example file and save it without .example to upload measurements.")
+    print("After dispatch, save a new CSV with objective columns in the proposed experiment order.")
     if args.once:
         return 0 if bridge.poll_once() else 1
     try:

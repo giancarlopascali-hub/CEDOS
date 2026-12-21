@@ -1,15 +1,16 @@
-"""Run against a local CEDOS server: python tests/browser/auto_smoke.py URL.
+"""Test manual CSVs and Auto cycles with real IMEX folders and simulated optimizer jobs."""
 
-The optimizer jobs are mocked; the identified CEDOS/IMEX bridge is real. Chrome
-is required, but no hardware or configured IMEX folder is needed.
-"""
-
+import csv
 import json
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from imex.cedos_imex import FolderBridge
 
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5091").rstrip("/")
@@ -182,27 +183,82 @@ def start_direct_optimizer(page, pending_surface=False):
 
 
 def send_hardware_result(page, measured=42):
-    headers = imex_headers(page)
-    proposal_response = page.request.get(BASE + '/auto/proposal', headers=headers)
-    assert proposal_response.status == 200, proposal_response.status
-    proposal = proposal_response.json()
-    campaign_id = proposal['campaign_id']
-    proposal_id = proposal['proposal_id']
-    assert isinstance(proposal['dataset_rev'], int)
-    assert isinstance(proposal['config_rev'], int)
-    assert len(proposal['rows']) == len(proposal['features_only'])
-    acknowledgement = page.request.post(
-        BASE + f'/auto/proposal/{proposal_id}/ack',
-        data={'campaign_id': campaign_id}, headers=headers
-    )
-    assert acknowledgement.ok, acknowledgement.text()
-    results = {'campaign_id': campaign_id, 'proposal_id': proposal_id, 'rows': [
-        {'row_id': row['row_id'], **{name: measured for name in proposal['objective_names']}}
-        for row in proposal['rows']
-    ]}
-    posted = page.request.post(BASE + '/auto/results', data=results, headers=headers)
-    assert posted.ok, posted.text()
-    return proposal
+    with tempfile.TemporaryDirectory() as folder:
+        outgoing, incoming = Path(folder) / 'out', Path(folder) / 'in'
+        link = page.locator('#auto-server-url-display').input_value()
+        bridge = FolderBridge(link, outgoing, incoming)
+        assert bridge.poll_once()
+        proposal = bridge.active
+        assert proposal and not list(incoming.iterdir())
+        path, = outgoing.iterdir()
+        with path.open(encoding='utf-8', newline='') as stream:
+            exported = list(csv.DictReader(stream))
+        assert list(exported[0]) == (['x', 'z'] if 'source' in proposal['columns'] else ['x'])
+        assert len(exported) == len(proposal['row_ids'])
+        analyzer = incoming / 'measured.csv'
+        analyzer.write_text('y\n' + f'{measured}\n' * len(exported), encoding='utf-8')
+        assert bridge.poll_once()
+        assert list(incoming.iterdir()) == [analyzer]
+        return dict(proposal, rows=[proposal['proposed_rows'][key] for key in proposal['row_ids']])
+
+
+def run_manual_csv(browser, module):
+    page, errors = make_page(browser)
+    dialogs = []
+
+    def accept(dialog):
+        dialogs.append(dialog.message)
+        dialog.accept()
+    page.on('dialog', accept)
+    prefix = '' if module == 'bo' else module + '-'
+    if module == 'doe':
+        page.evaluate("""async () => {
+            const {renderDoEResults} = await import('/static/js/modules/doe.js');
+            window.currentDoEFeatures = ['z', 'x'].map(name => ({name,type:'continuous',range:'0,10'}));
+            window.currentDoEObjectives = [{name:'y'}];
+            window.suggestionsData = [{x:1, z:4}, {x:2, z:3}];
+            renderDoEResults();
+        }""")
+        expected = [['z', 'x'], ['4', '1'], ['3', '2']]
+        expected_rows = [['4', '1', '7.5'], ['3', '2', '0']]
+    elif module == 'tbo':
+        page.locator('#cedos-transbo-toggle').check()
+        configure_existing_data(page, True)
+        page.evaluate("window.renderTBOResults({suggestions:[{x:1,z:4},{x:2,z:3}]})")
+        expected = [['x', 'z'], ['1', '4'], ['2', '3']]
+        expected_rows = [['1', '4', 'B', '7.5'], ['2', '3', 'B', '0']]
+    else:
+        configure_existing_data(page)
+        page.evaluate("""() => {
+            window.currentColumns.push('omitted feature','omitted objective');
+            window.currentData.forEach(row => row.push(3, 1));
+            window.columnRoles['omitted feature'] = 'feature';
+            window.columnRoles['omitted objective'] = 'objective';
+            window.boFeatureConfigs['omitted feature'] = {type:'continuous',range:'0,10',included:false};
+            window.objectiveConfigs['omitted objective'] = {type:'maximize',importance:0,included:false};
+            window.renderSetup();
+            window.renderMainTable();
+        }""")
+        page.evaluate("async () => (await import('/static/js/modules/bo.js')).runBO()")
+        expected = [['x'], ['4']]
+        expected_rows = [['4', '7.5', '', '']]
+    with page.expect_download() as download:
+        page.locator('#' + prefix + 'export-features-btn').click()
+    with download.value.path().open(newline='', encoding='utf-8-sig') as stream:
+        assert list(csv.reader(stream)) == expected
+    with page.expect_file_chooser() as picker:
+        page.locator('#' + prefix + 'import-results-btn').click()
+    picker.value.set_files({'name':'sample.csv', 'mimeType':'text/csv',
+                            'buffer': b'y (Result)\n7.5\n' + (b'0\n' if len(expected_rows) == 2 else b'')})
+    if module == 'doe':
+        page.locator('#doe-commit-suggestions-btn').click()
+    count = (0 if module == 'doe' else 3) + len(expected_rows)
+    page.wait_for_function('count => window.currentData?.length === count', arg=count, timeout=10000)
+    assert page.evaluate('n => window.currentData.slice(-n)', len(expected_rows)) == expected_rows
+    assert any('matched by row order' in message for message in dialogs), dialogs
+    assert not errors, errors
+    page.close()
+    return f'{module} manual feature export and ordered objective import'
 
 
 def run_direct(browser, transfer=False):
@@ -339,6 +395,8 @@ if __name__ == '__main__':
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=CHROME)
         try:
+            for module in ('doe', 'bo', 'tbo'):
+                print('PASS:', run_manual_csv(browser, module))
             for result in [run_pairing(browser), run_direct(browser), run_direct(browser, True),
                            run_doe_handoff(browser), run_reload_recovery(browser)]:
                 print('PASS:', result)

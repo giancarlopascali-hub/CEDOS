@@ -307,7 +307,7 @@ async function dispatchProposal(current, suggestions, spec) {
     window.cedos?.notifyDatasetMutation('Auto staged a proposal');
     pending.datasetRevision = window.cedos?.datasetRevision || 0;
     showDataset();
-    log(`Proposal ${accepted.iteration} accepted: ${rows.length} identified experiment(s).`, 'success');
+    log(`Proposal ${accepted.iteration} accepted: ${rows.length} experiment(s). Return ${spec.objectiveNames.join(', ')} in proposal order.`, 'success');
     setState('awaiting_hardware');
     void pollForResults(current, pending);
 }
@@ -341,7 +341,7 @@ async function pollForResults(current, pending) {
             try { result = await response.json(); } catch (_) { /* handled below */ }
             if (response.status === 202) {
                 if (Date.now() - lastWaitLog > 60000) {
-                    log('Waiting for identified hardware results…');
+                    log('Waiting for measurements from IMEX…');
                     lastWaitLog = Date.now();
                 }
             } else if (!response.ok) {
@@ -362,7 +362,7 @@ async function pollForResults(current, pending) {
                 await acknowledgeResults(current, pending);
                 if (campaign !== current || !current.active) return;
                 current.pending = null;
-                log(`${count} measured result(s) merged by row ID.`, 'success');
+                log(`Added measurements for ${count} experiment(s).`, 'success');
                 if (pending.optimizer === 'doe') {
                     enterOptimizerReview(current);
                 } else {

@@ -57,6 +57,10 @@ class DirectionPanel(ttk.Frame):
         browse = ttk.Button(self.frames["folder"], text="Browse…", command=self.browse_folder)
         browse.grid(row=0, column=2, padx=(6, 0))
         self.controls.append(browse)
+        tip = ("IMEX writes one CSV with the selected feature columns." if output else
+               "Save a new CSV with one row per experiment in proposal order. Use the objective names as headers.")
+        ttk.Label(self.frames["folder"], text=tip, wraplength=545).grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(5, 0))
         ports = field("serial", 0, "COM send port" if output else "COM receive port", "com", "COM100" if output else "COM101", ())
         ports.configure(postcommand=lambda: ports.configure(values=[p.device for p in list_ports.comports()]))
         field("serial", 1, "Baud rate", "baud", 9600, (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200))
@@ -239,6 +243,10 @@ class ExchangeWindow:
                 log(f"Hardware Control: {hardware['mode']}. Analytics Readout: {analytics['mode']}.")
                 next_poll = 0
                 while not stop.is_set():
+                    if time.monotonic() >= next_poll:
+                        okay = bridge.poll_once()
+                        self.events.put(("status", "Connected" if okay else "Exchange needs attention. See activity."))
+                        next_poll = time.monotonic() + 1.5
                     if receiver:
                         try:
                             messages = receiver()
@@ -249,12 +257,8 @@ class ExchangeWindow:
                             try:
                                 bridge.stage_incoming_result(message)
                                 next_poll = 0
-                            except (ValueError, TypeError, KeyError) as exc:
+                            except (ValueError, TypeError, KeyError, OSError) as exc:
                                 log(f"Readout rejected: {exc}")
-                    if time.monotonic() >= next_poll:
-                        okay = bridge.poll_once()
-                        self.events.put(("status", "Connected" if okay else "Exchange needs attention. See activity."))
-                        next_poll = time.monotonic() + 1.5
                     stop.wait(0.05 if receiver else 1.5)
         except Exception as exc:
             log(f"Bridge stopped: {exc}")

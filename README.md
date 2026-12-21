@@ -14,7 +14,7 @@ CEDOS combines Design of Experiments (DoE), Bayesian Optimization (BO), Transfer
 
 ## Hosted Space
 
-Open the [CEDOS Space](https://huggingface.co/spaces/realgcp/CEDOS) and enable **Show Auto**. To connect the [CEDOS-IMEX Windows companion](https://github.com/giancarlopascali-hub/CEDOS/releases/download/imex-v2.0.0/CEDOS-IMEX-Windows-x64.exe) to your existing dataset, choose **Copy IMEX URL** in Auto Step 1 and paste it into the desktop window. The URL links IMEX to that tab's exchange. If you begin with IMEX, start the service at the default Space URL and choose **Open CEDOS** to open its matching Auto session.
+Open the [CEDOS Space](https://huggingface.co/spaces/realgcp/CEDOS) and enable **Show Auto**. To connect the [CEDOS-IMEX Windows companion](https://github.com/giancarlopascali-hub/CEDOS/releases/download/imex-v2.1.0/CEDOS-IMEX-Windows-x64.exe) to your existing dataset, choose **Copy IMEX URL** in Auto Step 1 and paste it into the desktop window. The URL links IMEX to that tab's exchange. If you begin with IMEX, start the service at the default Space URL and choose **Open CEDOS** to open its matching Auto session.
 
 **Hardware Control** sends proposals and **Analytics Readout** receives measurements. Choose Local Folder (default), Serial (COM), Network (TCP/UDP) or USB (Direct) independently for each direction. The diagram shows the route. Click **Start bridge service** and confirm the connection in the browser when the desktop window shows **Connected**. The executable includes Python and the transport libraries.
 
@@ -65,9 +65,9 @@ For local CEDOS, copy the local server address into the Windows companion. By de
 .\.venv\Scripts\python.exe imex\cedos_imex.py --server http://127.0.0.1:5002
 ```
 
-The Python script defaults to `imex/proposals` and `imex/results`. When Auto proposes a batch, the exchange writes `Proposal_<campaign>_<proposal>_<hash>.csv` and a matching JSON manifest in the proposal folder. In the results folder, fill in the objective values in `Results_<same-stem>.csv.example` and save a copy as `Results_<same-stem>.csv`. Keep the original `row_id` values. IMEX uploads the measurements and gives an accepted result file the `SENT_` prefix.
+The Python script defaults to `imex/proposals` and `imex/results`. IMEX writes a single proposal CSV with the selected features, then waits for the analyzer to save a new or updated CSV. Supply one row per experiment in proposal order, with the objective names as headers. Use any CSV filename, including the same name in later iterations. IMEX leaves the analyzer file in place. Its activity log flags missing or extra rows and incomplete measurements.
 
-The GUI also accepts an instrument-named results CSV with the current batch's complete row IDs. Serial, TCP and USB use newline-delimited JSON. UDP uses one JSON message per datagram. Each response echoes the campaign and proposal identifiers and includes one measured row for each proposed ID. The [Auto & IMEX Guide](https://realgcp-cedos.hf.space/auto-guide) gives the format and an example. Each hosted connection URL has its own exchange. Restarting the Space clears active campaigns.
+Serial, TCP and USB send a JSON object with a `features_only` list. Readouts accept ordered JSON rows or CSV. UDP uses one batch per datagram. The [Auto & IMEX Guide](https://realgcp-cedos.hf.space/auto-guide) shows examples and message boundaries. Each hosted connection URL has its own exchange. Restarting the Space clears active campaigns.
 
 To run the two-tab desktop window from this checkout, install its dependencies and start the desktop module.
 

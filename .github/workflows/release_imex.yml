@@ -40,17 +40,17 @@ jobs:
 
           **Hardware Control** sends proposals and **Analytics Readout** receives measurements. Each tab defaults to **Local Folder** and also offers **Serial (COM)**, **Network (TCP/UDP)** and **USB (Direct)**. Choose each direction independently, then click **Start bridge service**.
 
+          IMEX sends the selected features and waits for the analyzer. Return a CSV with the objective names as headers and one row per experiment in proposal order. You can reuse the same filename. The activity log flags incomplete batches for correction. Direct connections can return ordered JSON rows or CSV.
+
           The [Auto & IMEX Guide](https://realgcp-cedos.hf.space/auto-guide) explains how to start with DoE, BO or TransBO and return measured batches.
           '@
           gh release create $env:GITHUB_REF_NAME dist/CEDOS-IMEX-Windows-x64.exe --verify-tag --title "CEDOS-IMEX $version for Windows" --notes $notes
-      - name: Verify the published download and retire the superseded release
-        if: github.ref_name == 'imex-v2.0.0'
+      - name: Verify the published download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $download = Join-Path $env:RUNNER_TEMP 'published-imex'
-          gh release download imex-v2.0.0 --pattern CEDOS-IMEX-Windows-x64.exe --dir $download
+          gh release download $env:GITHUB_REF_NAME --pattern CEDOS-IMEX-Windows-x64.exe --dir $download
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $publishedExe = Join-Path $download 'CEDOS-IMEX-Windows-x64.exe'
           if ((Get-FileHash $publishedExe).Hash -ne (Get-FileHash dist/CEDOS-IMEX-Windows-x64.exe).Hash) { throw 'Published download differs from the tested executable.' }
-          gh release delete imex-v1.0.0 --yes

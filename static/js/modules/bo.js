@@ -528,10 +528,11 @@ export async function runBO() {
 
         objCellsEl.forEach(td => {
             const val = td.textContent.trim();
+            if (val === 'N/D' && !optimizedCols.includes(objCols[td.cellIndex - featCols.length])) return;
             if (val === '' || isNaN(parseFloat(val))) allFilled = false;
         });
         featCellsEl.forEach(td => {
-            if (td.textContent.trim() === '') allFilled = false;
+            if (td.textContent.trim() === '' && window.boFeatureConfigs[featCols[td.cellIndex]]?.included !== false) allFilled = false;
         });
 
         commitBtn.disabled      = !allFilled;
@@ -541,7 +542,7 @@ export async function runBO() {
 
     body.innerHTML = window.suggestionsData.map(row => {
         const fCells = featCols.map(c =>
-            `<td contenteditable="true" class="feat-input-cell editable-cell" style="background:#f8fafc; border: 1px dashed #94a3b8;">${row[c]}</td>`
+            `<td contenteditable="true" class="feat-input-cell editable-cell" style="background:#f8fafc; border: 1px dashed #94a3b8;">${row[c] ?? ''}</td>`
         ).join('');
         const oCells = allObjCols.map(c => {
             const isOptimized = optimizedCols.includes(c);

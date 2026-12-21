@@ -129,6 +129,7 @@
                                 <span id="auto-copy-status" role="status"></span>
                             </div>
                             <p>Choose the proposal output in <b>Hardware Control</b> and the results input in <b>Analytics Readout</b>. Click <b>Start bridge service</b>. When IMEX shows <b>Connected</b>, tick the box above.</p>
+                            <p>IMEX sends the selected features. Return one row per experiment in proposal order, with the objective names as column headers. In folder mode, save a new or updated CSV after each proposal.</p>
                         </div>
                     </div>
 
@@ -489,11 +490,11 @@
                     </table>
                 </div>
 
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-color);">
-                    <span style="font-size: 0.83rem; color: #64748b;">
-                        ✏️ Fill in all <b>Objective</b> columns (green) after running experiments, then commit.
-                    </span>
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-color);">
                     <button id="tbo-commit-suggestions-btn" class="btn success small" disabled style="opacity:0.45;">Add all to Main Dataset</button>
+                    <button id="tbo-import-results-btn" type="button" class="btn small" style="background-color: var(--accent-light);">Import Results CSV</button>
+                    <input type="file" id="tbo-import-results-input" hidden accept=".csv">
+                    <button id="tbo-export-features-btn" type="button" class="btn small">Export Features CSV</button>
                 </div>
 
                 <!-- Transfer Diagnostics Panel -->
