@@ -41,7 +41,7 @@ app = Flask(
 )
 app.jinja_env.globals['imex_download_url'] = (
     'https://github.com/giancarlopascali-hub/CEDOS/releases/download/'
-    'imex-v1.0.0/CEDOS-IMEX-Windows-x64.exe'
+    'imex-v2.0.0/CEDOS-IMEX-Windows-x64.exe'
 )
 
 # Allow large JSON payloads for datasets (up to 200 MB).

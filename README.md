@@ -14,19 +14,11 @@ CEDOS combines Design of Experiments (DoE), Bayesian Optimization (BO), Transfer
 
 ## Hosted Space
 
-The public app runs at [Hugging Face Spaces](https://huggingface.co/spaces/realgcp/CEDOS). DoE, BO, TransBO and SA use the browser dataset and are available without an access code. The Auto exchange requires an owner-provided access code. It is stored only for the current browser tab and is never included in this repository.
+Open the [CEDOS Space](https://huggingface.co/spaces/realgcp/CEDOS) and enable **Show Auto**. To connect the [CEDOS-IMEX Windows companion](https://github.com/giancarlopascali-hub/CEDOS/releases/download/imex-v2.0.0/CEDOS-IMEX-Windows-x64.exe) to your existing dataset, choose **Copy IMEX URL** in Auto Step 1 and paste it into the desktop window. The URL links IMEX to that tab's exchange. If you begin with IMEX, start the service at the default Space URL and choose **Open CEDOS** to open its matching Auto session.
 
-Open [CEDOS-IMEX for Windows (64-bit)](https://github.com/giancarlopascali-hub/CEDOS/releases/download/imex-v1.0.0/CEDOS-IMEX-Windows-x64.exe) on the computer where you exchange experiment files. In CEDOS Auto Step 1, enter the private Auto access code supplied by the Space owner and choose **Verify code**. In IMEX, use the same code and the server address shown in Step 1, choose the proposal and results folders and click **Connect**. The executable includes its own Python runtime.
+**Hardware Control** sends proposals and **Analytics Readout** receives measurements. Choose Local Folder (default), Serial (COM), Network (TCP/UDP) or USB (Direct) independently for each direction. The diagram shows the route. Click **Start bridge service** and confirm the connection in the browser when the desktop window shows **Connected**. The executable includes Python and the transport libraries.
 
-The Python companion also supports a private text file containing the access code:
-
-```powershell
-.\.venv\Scripts\python.exe imex\cedos_imex.py --server https://realgcp-cedos.hf.space --token-file .local\cedos_auto_token.txt
-```
-
-The code must match the Space's `CEDOS_AUTO_TOKEN` secret. A Space restart clears active Auto campaigns and background jobs, so start a fresh campaign after a restart.
-
-Every push to the [GitHub repository](https://github.com/giancarlopascali-hub/CEDOS)'s `main` branch runs the automated checks, publishes a clean runtime bundle to this Space, and verifies its `/health` and `/version` endpoints. Hugging Face issues a short-lived credential to `deploy_hf.yml` on the repository's `main` branch for publishing to this Space. To check write access, run the workflow manually with `verify_access_only` selected. The Space uses its separate `CEDOS_AUTO_TOKEN` secret for the Auto exchange.
+Every push to the [GitHub repository](https://github.com/giancarlopascali-hub/CEDOS)'s `main` branch runs the automated checks, publishes a clean runtime bundle to this Space, and verifies its `/health` and `/version` endpoints. Hugging Face issues a short-lived credential to `deploy_hf.yml` on the repository's `main` branch for publishing to this Space.
 
 ## Start CEDOS locally
 
@@ -63,11 +55,11 @@ Select **Compute predictive cross-validation** in TransBO Tweaks to see held-out
 
 In manual and Auto TransBO, **No Re-evaluation** checks the included Features against all dataset rows at the exact current Prior Targets, including pending measurements. It also removes repeats within a proposed batch. A batch can therefore be smaller than requested. If every proposal repeats an experiment, CEDOS reports that and Auto stops before dispatch. With no Prior Target, TransBO uses standard BO and its duplicate handling. Use standard BO for numerical Feature constraints.
 
-## Auto workflow with the local folder exchange
+## Auto workflow with CEDOS-IMEX
 
 Enable **Show Auto** and open **Auto** at the far left. After connecting IMEX, choose **Start with DoE** for a new design, or **Start with BO** or **Start with TransBO** to load or reuse measurements in that optimizer. Return with **Back to Auto setup**. A DoE start pauses for optimizer review after its first measured batch. The optimizer choice is fixed for that campaign. The [Auto & IMEX Guide](https://realgcp-cedos.hf.space/auto-guide) walks through the handoffs, filenames and stopping conditions.
 
-For local CEDOS, copy the local server address into the Windows companion and leave the access code blank. By default its proposal and results folders are under `CEDOS-IMEX` in your user folder. To run the Python command-line companion instead:
+For local CEDOS, copy the local server address into the Windows companion. By default its proposal and results folders are under `CEDOS-IMEX` in your user folder. You can also run the Python folder companion from a terminal.
 
 ```powershell
 .\.venv\Scripts\python.exe imex\cedos_imex.py --server http://127.0.0.1:5002
@@ -75,7 +67,14 @@ For local CEDOS, copy the local server address into the Windows companion and le
 
 The Python script defaults to `imex/proposals` and `imex/results`. When Auto proposes a batch, the exchange writes `Proposal_<campaign>_<proposal>_<hash>.csv` and a matching JSON manifest in the proposal folder. In the results folder, fill in the objective values in `Results_<same-stem>.csv.example` and save a copy as `Results_<same-stem>.csv`. Keep the original `row_id` values. IMEX uploads the measurements and gives an accepted result file the `SENT_` prefix.
 
-The exchange supports folders only. The older AutoEDOS IMEX program uses a different, unidentified protocol and cannot safely serve this CEDOS Auto loop. A server restart loses the in-memory campaign; start a fresh Auto campaign after restarting. CEDOS runs one server process.
+The GUI also accepts an instrument-named results CSV with the current batch's complete row IDs. Serial, TCP and USB use newline-delimited JSON. UDP uses one JSON message per datagram. Each response echoes the campaign and proposal identifiers and includes one measured row for each proposed ID. The [Auto & IMEX Guide](https://realgcp-cedos.hf.space/auto-guide) gives the format and an example. Each hosted connection URL has its own exchange. Restarting the Space clears active campaigns.
+
+To run the two-tab desktop window from this checkout, install its dependencies and start the desktop module.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r imex/requirements.txt
+.\.venv\Scripts\python.exe -m imex.desktop
+```
 
 ## Tests and source ownership
 

@@ -1,8 +1,7 @@
 """CEDOS ↔ IMEX exchange for identified experiment batches.
 
-The local preview runs without a token. A hosted Space requires an owner token
-and one worker because campaign state is process-local. A server restart loses
-the active campaign; multiuser or multiworker use needs isolated durable state.
+Local installations can use the server address. On a shared Space each IMEX
+connection URL selects an isolated in-memory exchange in the server process.
 """
 
 from __future__ import annotations
@@ -13,39 +12,20 @@ import json
 import math
 import os
 import re
-import secrets
 import threading
 import time
 from copy import deepcopy
 
 import pandas as pd
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, g, jsonify, request, send_file
+
+from src.api.hosting import is_hosted_environment
 
 
 auto_bp = Blueprint("auto", __name__)
 _AUTO_STATE_LOCK = threading.RLock()
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _LEASE_SECONDS = max(5, int(os.environ.get("CEDOS_PROPOSAL_LEASE_SECONDS", "30")))
-
-
-@auto_bp.before_request
-def require_hosted_auto_token():
-    """Keep the local exchange unchanged, but protect it on a public Space.
-
-    The blueprint also owns the unrelated /export route, which must remain
-    available to all visitors. Only /auto/* uses this owner-controlled token.
-    """
-    if not os.environ.get("SPACE_ID") or not request.path.startswith("/auto/"):
-        return None
-    expected = os.environ.get("CEDOS_AUTO_TOKEN", "")
-    if not expected:
-        return _error("Hosted Auto is not configured.", 503)
-    scheme, separator, provided = request.headers.get("Authorization", "").partition(" ")
-    if separator != " " or scheme.lower() != "bearer" or not secrets.compare_digest(provided, expected):
-        response, status = _error("Enter the Auto access code supplied by the Space owner.", 401)
-        response.headers["WWW-Authenticate"] = 'Bearer realm="CEDOS Auto"'
-        return response, status
-    return None
 
 
 def _initial_state():
@@ -64,14 +44,69 @@ def _initial_state():
     }
 
 
-AUTO_STATE = _initial_state()
+_local_exchange = _initial_state()
+_exchanges = {}
+_EXCHANGE_TIMEOUT = 24 * 60 * 60
+_MAX_EXCHANGES = 64
+
+
+@auto_bp.before_request
+def select_exchange():
+    if not request.path.startswith("/auto/"):
+        return
+    key = request.headers.get("X-CEDOS-Exchange")
+    if key is None and not is_hosted_environment():
+        g.exchange_key = None
+        g.exchange = _local_exchange
+        return
+    if not re.fullmatch(r"[0-9a-f]{64}", key or ""):
+        return jsonify(error="Copy the IMEX connection URL from Auto Step 1 in your CEDOS tab.",
+                       connection_url_required=True), 400
+    g.exchange_key = key
+    with _AUTO_STATE_LOCK:
+        now = time.monotonic()
+        record = _exchanges.get(key)
+        if record and now - record["seen"] <= _EXCHANGE_TIMEOUT:
+            record["seen"] = now
+            g.exchange = record["state"]
+        else:
+            _exchanges.pop(key, None)
+            # A poll on an unused URL reads as idle without reserving server memory.
+            g.exchange = _initial_state()
+
+
+@auto_bp.after_request
+def private_exchange_response(response):
+    if request.path.startswith("/auto/"):
+        response.cache_control.no_store = True
+        response.vary.add("X-CEDOS-Exchange")
+    return response
+
+
+def _reserve_exchange():
+    """Under the state lock, reserve storage only for a validated proposal."""
+    if g.exchange_key is None:
+        return True
+    now = time.monotonic()
+    if g.exchange_key not in _exchanges:
+        for key in [k for k, v in _exchanges.items() if now - v["seen"] > _EXCHANGE_TIMEOUT]:
+            del _exchanges[key]
+        if len(_exchanges) >= _MAX_EXCHANGES:
+            finished = [k for k, v in _exchanges.items() if v["state"]["status"] == "cancelled"]
+            if not finished:
+                return False
+            del _exchanges[min(finished, key=lambda k: _exchanges[k]["seen"])]
+        _exchanges[g.exchange_key] = {"state": g.exchange, "seen": now}
+    g.exchange = _exchanges[g.exchange_key]["state"]
+    return True
 
 
 def _reset_auto_state():
     """Reset the in-memory exchange (used by local integration tests)."""
     with _AUTO_STATE_LOCK:
-        AUTO_STATE.clear()
-        AUTO_STATE.update(_initial_state())
+        _local_exchange.clear()
+        _local_exchange.update(_initial_state())
+        _exchanges.clear()
 
 
 def _error(message, status=400):
@@ -256,9 +291,9 @@ def _result_signature(body):
 
 
 def _current(campaign_id, proposal_id=None):
-    if AUTO_STATE["campaign_id"] != campaign_id:
+    if g.exchange["campaign_id"] != campaign_id:
         return False
-    if proposal_id is not None and AUTO_STATE["proposal_id"] != proposal_id:
+    if proposal_id is not None and g.exchange["proposal_id"] != proposal_id:
         return False
     return True
 
@@ -267,16 +302,16 @@ def _current(campaign_id, proposal_id=None):
 def proposal():
     if request.method == "GET":
         with _AUTO_STATE_LOCK:
-            pending = AUTO_STATE["proposal"]
-            if pending is None or AUTO_STATE["status"] not in {"pending", "leased"}:
+            pending = g.exchange["proposal"]
+            if pending is None or g.exchange["status"] not in {"pending", "leased"}:
                 return "", 204
             now = time.monotonic()
-            if AUTO_STATE["status"] == "leased" and now < AUTO_STATE["lease_until"]:
+            if g.exchange["status"] == "leased" and now < g.exchange["lease_until"]:
                 return "", 204
-            AUTO_STATE["status"] = "leased"
-            AUTO_STATE["lease_until"] = now + _LEASE_SECONDS
+            g.exchange["status"] = "leased"
+            g.exchange["lease_until"] = now + _LEASE_SECONDS
             delivery = deepcopy(pending)
-            delivery["iteration"] = AUTO_STATE["iteration"]
+            delivery["iteration"] = g.exchange["iteration"]
             delivery["lease_seconds"] = _LEASE_SECONDS
         return jsonify(delivery)
 
@@ -286,26 +321,28 @@ def proposal():
     except ValueError as exc:
         return _error(str(exc))
     with _AUTO_STATE_LOCK:
-        same_campaign = AUTO_STATE["campaign_id"] == payload["campaign_id"]
-        if same_campaign and AUTO_STATE["proposal_id"] == payload["proposal_id"]:
-            if AUTO_STATE["proposal_fingerprint"] != fingerprint:
+        if not _reserve_exchange():
+            return _error("The Auto exchange is at capacity. Try again later.", 503)
+        same_campaign = g.exchange["campaign_id"] == payload["campaign_id"]
+        if same_campaign and g.exchange["proposal_id"] == payload["proposal_id"]:
+            if g.exchange["proposal_fingerprint"] != fingerprint:
                 return _error("A proposal_id cannot be reused with different contents.", 409)
             return jsonify({
                 "status": "success", "campaign_id": payload["campaign_id"],
                 "proposal_id": payload["proposal_id"],
-                "iteration": AUTO_STATE["iteration"], "duplicate": True,
+                "iteration": g.exchange["iteration"], "duplicate": True,
             })
-        if same_campaign and AUTO_STATE["status"] not in {"idle", "merged", "cancelled"}:
+        if same_campaign and g.exchange["status"] not in {"idle", "merged", "cancelled"}:
             return _error("Finish or cancel the current proposal before sending another.", 409)
-        if not same_campaign and AUTO_STATE["status"] not in {"idle", "merged", "cancelled"}:
-            return _error("Another Auto campaign is already active in this local server.", 409)
+        if not same_campaign and g.exchange["status"] not in {"idle", "merged", "cancelled"}:
+            return _error("Another Auto campaign is already active on this IMEX connection.", 409)
         if not same_campaign:
-            AUTO_STATE.update(_initial_state())
-            AUTO_STATE["campaign_id"] = payload["campaign_id"]
-        AUTO_STATE.update({
+            g.exchange.update(_initial_state())
+            g.exchange["campaign_id"] = payload["campaign_id"]
+        g.exchange.update({
             "optimizer": payload["optimizer"],
             "status": "pending",
-            "iteration": AUTO_STATE["iteration"] + 1,
+            "iteration": g.exchange["iteration"] + 1,
             "proposal_id": payload["proposal_id"],
             "proposal": payload,
             "proposal_fingerprint": fingerprint,
@@ -313,7 +350,7 @@ def proposal():
             "results": None,
             "results_fingerprint": None,
         })
-        iteration = AUTO_STATE["iteration"]
+        iteration = g.exchange["iteration"]
     return jsonify({
         "status": "success", "campaign_id": payload["campaign_id"],
         "proposal_id": payload["proposal_id"], "iteration": iteration,
@@ -328,14 +365,14 @@ def acknowledge_proposal(proposal_id):
     except ValueError as exc:
         return _error(str(exc))
     with _AUTO_STATE_LOCK:
-        if not _current(campaign_id, proposal_id) or AUTO_STATE["proposal"] is None:
+        if not _current(campaign_id, proposal_id) or g.exchange["proposal"] is None:
             return _error("The proposal is no longer active.", 409)
-        if AUTO_STATE["status"] in {"pending", "leased"}:
-            AUTO_STATE["status"] = "dispatched"
-            AUTO_STATE["lease_until"] = 0.0
-        elif AUTO_STATE["status"] not in {"dispatched", "results_ready", "merged"}:
+        if g.exchange["status"] in {"pending", "leased"}:
+            g.exchange["status"] = "dispatched"
+            g.exchange["lease_until"] = 0.0
+        elif g.exchange["status"] not in {"dispatched", "results_ready", "merged"}:
             return _error("The proposal cannot be acknowledged in its current state.", 409)
-        status = AUTO_STATE["status"]
+        status = g.exchange["status"]
     return jsonify({"status": status, "campaign_id": campaign_id, "proposal_id": proposal_id})
 
 
@@ -347,12 +384,12 @@ def release_proposal(proposal_id):
     except ValueError as exc:
         return _error(str(exc))
     with _AUTO_STATE_LOCK:
-        if not _current(campaign_id, proposal_id) or AUTO_STATE["proposal"] is None:
+        if not _current(campaign_id, proposal_id) or g.exchange["proposal"] is None:
             return _error("The proposal is no longer active.", 409)
-        if AUTO_STATE["status"] not in {"pending", "leased"}:
+        if g.exchange["status"] not in {"pending", "leased"}:
             return _error("A dispatched proposal cannot be released.", 409)
-        AUTO_STATE["status"] = "pending"
-        AUTO_STATE["lease_until"] = 0.0
+        g.exchange["status"] = "pending"
+        g.exchange["lease_until"] = 0.0
     return jsonify({"status": "pending", "campaign_id": campaign_id, "proposal_id": proposal_id})
 
 
@@ -367,12 +404,12 @@ def results():
         with _AUTO_STATE_LOCK:
             if not _current(campaign_id, proposal_id):
                 return _error("The requested campaign or proposal is not active.", 409)
-            if AUTO_STATE["status"] == "merged":
+            if g.exchange["status"] == "merged":
                 return "", 204
-            if AUTO_STATE["results"] is None:
+            if g.exchange["results"] is None:
                 return jsonify({"status": "waiting", "campaign_id": campaign_id,
                                 "proposal_id": proposal_id}), 202
-            response = deepcopy(AUTO_STATE["results"])
+            response = deepcopy(g.exchange["results"])
         return jsonify(response)
 
     body = request.get_json(silent=True)
@@ -384,9 +421,9 @@ def results():
     except ValueError as exc:
         return _error(str(exc))
     with _AUTO_STATE_LOCK:
-        if not _current(campaign_id, proposal_id) or AUTO_STATE["proposal"] is None:
-            if AUTO_STATE["campaign_id"] == campaign_id:
-                previous = AUTO_STATE["completed_results"].get(proposal_id)
+        if not _current(campaign_id, proposal_id) or g.exchange["proposal"] is None:
+            if g.exchange["campaign_id"] == campaign_id:
+                previous = g.exchange["completed_results"].get(proposal_id)
                 if previous is not None:
                     try:
                         if _result_signature(body) == previous:
@@ -396,21 +433,21 @@ def results():
                         pass
                     return _error("Different results have already been accepted for this proposal.", 409)
             return _error("Results do not match the current campaign and proposal.", 409)
-        if AUTO_STATE["status"] not in {"dispatched", "results_ready", "merged"}:
+        if g.exchange["status"] not in {"dispatched", "results_ready", "merged"}:
             return _error("A proposal must be acknowledged by IMEX before results are accepted.", 409)
         try:
-            normalized = _results_payload(body, AUTO_STATE["proposal"])
+            normalized = _results_payload(body, g.exchange["proposal"])
             fingerprint = _fingerprint(normalized)
         except ValueError as exc:
             return _error(str(exc))
-        if AUTO_STATE["results"] is not None:
-            if AUTO_STATE["results_fingerprint"] != fingerprint:
+        if g.exchange["results"] is not None:
+            if g.exchange["results_fingerprint"] != fingerprint:
                 return _error("Different results have already been accepted for this proposal.", 409)
             return jsonify({"status": "success", "campaign_id": campaign_id,
                             "proposal_id": proposal_id, "duplicate": True})
-        AUTO_STATE["results"] = normalized
-        AUTO_STATE["results_fingerprint"] = fingerprint
-        AUTO_STATE["status"] = "results_ready"
+        g.exchange["results"] = normalized
+        g.exchange["results_fingerprint"] = fingerprint
+        g.exchange["status"] = "results_ready"
     return jsonify({"status": "success", "campaign_id": campaign_id,
                     "proposal_id": proposal_id})
 
@@ -425,13 +462,13 @@ def acknowledge_results(proposal_id):
     with _AUTO_STATE_LOCK:
         if not _current(campaign_id, proposal_id):
             return _error("The proposal is no longer active.", 409)
-        if AUTO_STATE["results"] is None:
+        if g.exchange["results"] is None:
             return _error("There are no results to acknowledge.", 409)
-        completed = AUTO_STATE["completed_results"]
-        completed[proposal_id] = _result_signature(AUTO_STATE["results"])
+        completed = g.exchange["completed_results"]
+        completed[proposal_id] = _result_signature(g.exchange["results"])
         while len(completed) > 16:
             completed.pop(next(iter(completed)))
-        AUTO_STATE["status"] = "merged"
+        g.exchange["status"] = "merged"
     return jsonify({"status": "merged", "campaign_id": campaign_id,
                     "proposal_id": proposal_id})
 
@@ -446,7 +483,7 @@ def stop():
     with _AUTO_STATE_LOCK:
         if not _current(campaign_id):
             return _error("The campaign is not active.", 409)
-        AUTO_STATE.update({
+        g.exchange.update({
             "status": "cancelled", "proposal": None, "proposal_id": None,
             "proposal_fingerprint": None, "lease_until": 0.0,
             "results": None, "results_fingerprint": None,
@@ -458,14 +495,14 @@ def stop():
 def status():
     campaign_id = request.args.get("campaign_id")
     with _AUTO_STATE_LOCK:
-        if campaign_id is not None and AUTO_STATE["campaign_id"] != campaign_id:
+        if campaign_id is not None and g.exchange["campaign_id"] != campaign_id:
             return _error("The requested campaign is not active.", 409)
         return jsonify({
-            "status": AUTO_STATE["status"],
-            "campaign_id": AUTO_STATE["campaign_id"],
-            "proposal_id": AUTO_STATE["proposal_id"],
-            "optimizer": AUTO_STATE["optimizer"],
-            "iteration": AUTO_STATE["iteration"],
+            "status": g.exchange["status"],
+            "campaign_id": g.exchange["campaign_id"],
+            "proposal_id": g.exchange["proposal_id"],
+            "optimizer": g.exchange["optimizer"],
+            "iteration": g.exchange["iteration"],
         })
 
 

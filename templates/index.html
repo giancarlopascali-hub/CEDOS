@@ -122,22 +122,13 @@
                             <h3><label for="check-imex-started">1. Is CEDOS-IMEX connected?</label></h3>
                         </div>
                         <div class="step-body">
-                            <p><a href="{{ imex_download_url }}">Download CEDOS-IMEX for Windows (64-bit)</a> and open it on the computer that will exchange experiment files. Use this server address in IMEX <code id="auto-server-url-display"></code>.</p>
-                            {% if hosted_environment %}
-                            <div class="auto-hosted-access" style="margin-top:0.8rem; padding:0.85rem; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px;">
-                                <label for="auto-access-token" style="display:block; font-weight:600; margin-bottom:0.35rem;">Auto access code</label>
-                                <p>The Space owner supplies this private code for exchanging proposals and results. Enter the same code here and in IMEX.</p>
-                                <input id="auto-access-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Auto access code" style="width:100%; max-width:30rem;">
-                                <div style="display:flex; gap:0.5rem; align-items:center; margin-top:0.5rem; flex-wrap:wrap;">
-                                    <button id="auto-access-save" type="button" class="btn secondary small">Verify code</button>
-                                    <button id="auto-access-clear" type="button" class="btn secondary small">Forget code</button>
-                                    <span id="auto-access-status" role="status" aria-live="polite" style="font-size:0.8rem; color:var(--text-secondary);"></span>
-                                </div>
+                            <p>Open <a href="{{ imex_download_url }}">CEDOS-IMEX for Windows (64-bit)</a>. Paste this connection URL into IMEX to use this CEDOS session.</p>
+                            <div class="imex-url-controls">
+                                <input id="auto-server-url-display" aria-label="IMEX connection URL" readonly>
+                                <button type="button" id="auto-copy-url" class="btn secondary small">Copy IMEX URL</button>
+                                <span id="auto-copy-status" role="status"></span>
                             </div>
-                            {% else %}
-                            <p>For a local CEDOS server, leave the access code blank in IMEX.</p>
-                            {% endif %}
-                            <p>Choose your folders in IMEX and click <b>Connect</b>. When IMEX shows <b>Connected</b>, tick the box above.</p>
+                            <p>Choose the proposal output in <b>Hardware Control</b> and the results input in <b>Analytics Readout</b>. Click <b>Start bridge service</b>. When IMEX shows <b>Connected</b>, tick the box above.</p>
                         </div>
                     </div>
 

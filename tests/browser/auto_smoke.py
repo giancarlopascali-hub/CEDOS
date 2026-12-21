@@ -7,6 +7,7 @@ is required, but no hardware or configured IMEX folder is needed.
 import json
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -15,7 +16,7 @@ BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5091").rstrip("/
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 
 
-def make_page(browser):
+def make_page(browser, url=BASE):
     page = browser.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -50,10 +51,44 @@ def make_page(browser):
     bundle = Path(__file__).resolve().parents[2] / ".local/sa-report-smoke/plotly-2.24.1.min.js"
     if bundle.is_file():
         page.route("https://cdn.plot.ly/**", lambda route: route.fulfill(path=bundle, content_type="text/javascript"))
-    response = page.goto(BASE, wait_until="domcontentloaded", timeout=45000)
+    response = page.goto(url, wait_until="domcontentloaded", timeout=45000)
     assert response.status == 200
     page.wait_for_function("Boolean(window.cedos && window.initAutoModule)")
     return page, errors
+
+
+def imex_headers(page):
+    link = page.locator('#auto-server-url-display').input_value()
+    parts = urlsplit(link)
+    key = parse_qs(parts.fragment).get('imex', [''])[0]
+    return {'X-CEDOS-Exchange':key} if key else {}
+
+
+def run_pairing(browser):
+    page, errors = make_page(browser)
+    page.locator('#cedos-auto-toggle').check()
+    page.locator('.module-btn[data-module="auto"]').click()
+    link = page.locator('#auto-server-url-display').input_value()
+    if page.locator('body').get_attribute('data-hosted-environment') == 'true':
+        assert len(imex_headers(page)['X-CEDOS-Exchange']) == 64
+        independent, independent_errors = make_page(browser)
+        assert imex_headers(independent) != imex_headers(page)
+        assert not independent_errors
+        independent.close()
+    page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=BASE)
+    page.locator('#auto-copy-url').click()
+    assert page.evaluate('navigator.clipboard.readText()') == link
+    connected, launch_errors = make_page(browser, link if '#' in link else link + '/#auto')
+    assert connected.evaluate('window.currentModule') == 'auto'
+    assert connected.locator('#cedos-auto-toggle').is_checked()
+    assert connected.locator('#auto-server-url-display').input_value() == link
+    connected.reload(wait_until='domcontentloaded')
+    connected.wait_for_function("Boolean(document.querySelector('#auto-server-url-display')?.value)")
+    assert connected.locator('#auto-server-url-display').input_value() == link
+    assert not errors and not launch_errors
+    page.close()
+    connected.close()
+    return 'Copy IMEX URL, launch matching Auto tab and retain exchange across reload'
 
 
 def configure_existing_data(page, transfer=False):
@@ -147,7 +182,8 @@ def start_direct_optimizer(page, pending_surface=False):
 
 
 def send_hardware_result(page, measured=42):
-    proposal_response = page.request.get(BASE + '/auto/proposal')
+    headers = imex_headers(page)
+    proposal_response = page.request.get(BASE + '/auto/proposal', headers=headers)
     assert proposal_response.status == 200, proposal_response.status
     proposal = proposal_response.json()
     campaign_id = proposal['campaign_id']
@@ -157,14 +193,14 @@ def send_hardware_result(page, measured=42):
     assert len(proposal['rows']) == len(proposal['features_only'])
     acknowledgement = page.request.post(
         BASE + f'/auto/proposal/{proposal_id}/ack',
-        data={'campaign_id': campaign_id}
+        data={'campaign_id': campaign_id}, headers=headers
     )
     assert acknowledgement.ok, acknowledgement.text()
     results = {'campaign_id': campaign_id, 'proposal_id': proposal_id, 'rows': [
         {'row_id': row['row_id'], **{name: measured for name in proposal['objective_names']}}
         for row in proposal['rows']
     ]}
-    posted = page.request.post(BASE + '/auto/results', data=results)
+    posted = page.request.post(BASE + '/auto/results', data=results, headers=headers)
     assert posted.ok, posted.text()
     return proposal
 
@@ -292,7 +328,7 @@ def run_reload_recovery(browser):
     page.locator('#auto-recover-btn').wait_for(timeout=15000)
     page.locator('#auto-recover-btn').click()
     page.wait_for_function('!document.getElementById("auto-recover-btn")')
-    status = page.request.get(BASE + '/auto/status', params={'campaign_id': old_id}).json()
+    status = page.request.get(BASE + '/auto/status', params={'campaign_id': old_id}, headers=imex_headers(page)).json()
     assert status['status'] == 'cancelled'
     assert not errors, errors
     page.close()
@@ -303,7 +339,7 @@ if __name__ == '__main__':
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=CHROME)
         try:
-            for result in [run_direct(browser), run_direct(browser, True),
+            for result in [run_pairing(browser), run_direct(browser), run_direct(browser, True),
                            run_doe_handoff(browser), run_reload_recovery(browser)]:
                 print('PASS:', result)
         finally:

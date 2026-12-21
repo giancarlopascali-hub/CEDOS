@@ -29,10 +29,20 @@
     <h2>1. Connect CEDOS-IMEX</h2>
     <ol>
         <li>In CEDOS, enable <b>Show Auto</b> and open the <b>Auto</b> tab at the far left.</li>
-        <li>Download and open <a href="{{ imex_download_url }}">CEDOS-IMEX for Windows (64-bit)</a>. The executable includes Python. The default server address is the public CEDOS Space. For a local server, copy the address shown in Auto Step 1 into IMEX.</li>
-        <li><b>On the Space</b>, get the private Auto access code from the Space owner. It gives the browser and IMEX access to the same proposal and results exchange. Paste it in Step 1 and click <b>Verify code</b>. In IMEX, paste the same code or use <b>Load code file…</b> to read it from a private text file. This code is specific to CEDOS Auto. <b>For local CEDOS</b>, leave the IMEX code field blank.</li>
-        <li>Choose the <b>Proposal folder</b> and <b>Results folder</b> in IMEX. The defaults are under <code>CEDOS-IMEX</code> in your Windows user folder. Click <b>Connect</b>. When IMEX shows <b>Connected</b>, tick the Step 1 box in the browser.</li>
+        <li>Download and open <a href="{{ imex_download_url }}">CEDOS-IMEX for Windows (64-bit)</a> on the instrument computer. In your current CEDOS tab, choose <b>Copy IMEX URL</b> in Step 1 and paste it into the <b>CEDOS URL</b> field in IMEX. On the Space this URL identifies your private exchange, so share it only with participants in this campaign. Local CEDOS also accepts its local server address.</li>
+        <li>In <b>Hardware Control</b>, select how proposals reach the instrument. In <b>Analytics Readout</b>, select how measurements come back. The diagram shows both choices. Each tab defaults to <b>Local Folder</b>.</li>
+        <li>Click <b>Start bridge service</b>. When IMEX shows <b>Connected</b>, tick the Step 1 box in your CEDOS tab.</li>
     </ol>
+    <p>If you start with IMEX and have no dataset open yet, keep the default Space address, start the service, then choose <b>Open CEDOS</b>. This opens the matching Auto session. Use the Step 1 URL from your existing tab whenever you already have data or a setup there.</p>
+
+    <h3>Choose each direction independently</h3>
+    <ul>
+        <li><b>Local Folder.</b> Browse to the folder monitored by the hardware or written by the analysis software. Defaults are <code>CEDOS-IMEX/proposals</code> and <code>CEDOS-IMEX/results</code> under your Windows user folder.</li>
+        <li><b>Serial (COM).</b> Select or enter the port and baud rate for each device. IMEX uses 8 data bits, no parity and 1 stop bit. Both tabs can share one port at the same baud rate.</li>
+        <li><b>Network (TCP/UDP).</b> For hardware, enter the instrument's destination host and port. For analytics, enter a local IPv4 address and listening port on the IMEX computer, then configure the analyzer to send there. Select TCP or UDP on each side. The default address, <code>127.0.0.1</code>, connects programs on the same computer.</li>
+        <li><b>USB (Direct).</b> Enter the device's hexadecimal vendor and product IDs. Use a device serial number if more than one unit matches. IMEX can select a single matching bulk or interrupt endpoint automatically. If there are several, enter the OUT address for hardware and the IN address for analytics. Direct USB requires a compatible Windows device driver and an instrument that understands the message format below.</li>
+    </ul>
+    <p>For example, Hardware Control can write a proposal CSV while Analytics Readout listens for measurements over TCP. Stop the bridge service to edit the connection or either tab.</p>
 
     <h2>2. Choose where to start</h2>
     <p>Select <b>Use TransBO instead of BO</b> before starting if you want transfer optimization. The selected optimizer stays fixed throughout the campaign.</p>
@@ -42,19 +52,20 @@
 
     <h2>3. Return a measured batch</h2>
     <ol>
-        <li>Open the new <code>Proposal_...csv</code> in your proposal folder. It lists the adjustable features and a <code>row_id</code> for each experiment. In TransBO, run the batch under the fixed Prior Targets shown in the optimizer. CEDOS records those targets on the dataset rows. Leave the matching <code>.json</code> manifest in the proposal folder.</li>
+        <li>With folder output, open the new <code>Proposal_...csv</code> in your proposal folder. It lists the adjustable features and a <code>row_id</code> for each experiment. In TransBO, run the batch under the fixed Prior Targets shown in the optimizer. CEDOS records those targets on the dataset rows.</li>
         <li>In your results folder, open the matching <code>Results_...csv.example</code> file. Keep the row IDs and enter each measured objective value under its original column name.</li>
-        <li>Save a copy as the same filename without <code>.example</code>, ending in <code>.csv</code>. The exchange sends it to CEDOS. An accepted file receives the <code>SENT_</code> prefix.</li>
+        <li>With folder input, save a copy as the same filename without <code>.example</code>, ending in <code>.csv</code>. An analyzer may also supply its own CSV filename if the file contains the exact row IDs and objective columns of the current batch. Place one completed file in the results folder per batch. IMEX gives accepted files the <code>SENT_</code> prefix.</li>
         <li>CEDOS matches the measurements to the proposed rows and updates the shared dataset. After an optimizer batch, it checks the stopping condition. If the campaign continues, the next fit uses the updated dataset and the selected optimizer settings.</li>
     </ol>
 
-    <div class="note">
-        If a result submission is interrupted, leave the unsent CSV in place and keep IMEX connected. IMEX retries and records accepted files in its activity window.
-    </div>
+    <h3>Messages for Serial, Network and USB</h3>
+    <p>IMEX sends one UTF-8 JSON object per proposal. The instrument can read <code>campaign_id</code>, <code>proposal_id</code>, the ordered <code>row_ids</code>, the <code>features_only</code> settings for each run, and <code>objective_names</code>. The full <code>rows</code> also carry the fixed Prior conditions. For readout, echo both identifiers and include one result per proposed row, using the dataset's objective names. For example, a batch with one row and an objective named Yield could return this message.</p>
+    <pre>{"campaign_id":"campaign-1","proposal_id":"batch-1","rows":[{"row_id":"row-1","Yield":7.5}]}</pre>
+    <p>Terminate each JSON message with a newline for serial, TCP and USB. A TCP sender can also close the connection after one complete message. UDP uses one complete JSON object per datagram. An instrument that uses a proprietary command format needs its control software to translate these messages or exchange CSV files.</p>
+    <div class="note">The activity log reports rejected readouts and delivery errors. IMEX retries an interrupted upload and keeps delivery receipts across restarts. If it reports an unconfirmed instrument delivery, check whether the hardware ran the batch before starting a new campaign.</div>
 
     <h2>4. Finish or stop</h2>
     <p>Auto opens SA after meeting the optimizer stopping condition. To end the campaign early, choose <b>Stop Auto Loop</b> in CEDOS before disconnecting IMEX. In Auto, <b>Save Log</b> downloads the session history. Use <b>Export CSV</b> on the loaded dataset to keep your measurements. Restarting the CEDOS server clears the active exchange.</p>
-    <p>CEDOS-IMEX exchanges files through folders. One Auto campaign at a time can use the Space exchange. The Space owner manages the access code in the <code>CEDOS_AUTO_TOKEN</code> Space secret. The browser keeps the verified code for that tab.</p>
     <p class="note">Auto uses the exploration and <b>No Re-evaluation</b> settings from TransBO Tweaks. With No Re-evaluation enabled, Auto sends only distinct proposals for the current Prior Targets and stops before dispatch if every proposal is a repeat. Each cycle includes newly added dataset rows in the check. Numerical feature constraints require standard BO.</p>
 
     <p><a href="/" class="btn secondary small">Back to CEDOS</a></p>

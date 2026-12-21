@@ -13,7 +13,8 @@ import {
 const POLL_MS = 5000;
 const CONNECTION_GRACE_MS = 10 * 60 * 1000;
 const SESSION_KEY = 'cedosAutoCampaignId';
-const ACCESS_KEY = 'cedosAutoAccessToken';
+const EXCHANGE_KEY = 'cedosImexExchange';
+let exchangeId = '';
 let campaign = null;
 let elapsedTimer = null;
 let waitTimer = null;
@@ -25,22 +26,53 @@ const optimizerName = () => window.cedos?.activeOptimizer === 'tbo' ? 'TransBO' 
 const activeOptimizer = () => window.cedos?.activeOptimizer || 'bo';
 const hostedAuto = () => document.body?.dataset.hostedEnvironment === 'true';
 
-function autoAccessToken() {
-    if (!hostedAuto()) return '';
-    try { return sessionStorage.getItem(ACCESS_KEY) || ''; }
-    catch (_) { return ''; }
+function initExchangeUrl() {
+    const display = byId('auto-server-url-display');
+    const linkId = new URLSearchParams(location.hash.slice(1)).get('imex');
+    const fromImex = /^[a-f0-9]{64}$/.test(linkId || '');
+    const openAuto = fromImex || location.hash === '#auto';
+    let saved = '';
+    let remembered = false;
+    try {
+        saved = sessionStorage.getItem(EXCHANGE_KEY) || '';
+        sessionStorage.removeItem('cedosAutoAccessToken');
+    } catch (_) { /* The connection can last for the lifetime of this page. */ }
+    if (hostedAuto() || fromImex || /^[a-f0-9]{64}$/.test(saved)) {
+        exchangeId = fromImex ? linkId : saved;
+        if (!/^[a-f0-9]{64}$/.test(exchangeId)) {
+            exchangeId = Array.from(crypto.getRandomValues(new Uint8Array(32)),
+                byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+        try {
+            if (fromImex && saved !== exchangeId) forgetCampaignId();
+            sessionStorage.setItem(EXCHANGE_KEY, exchangeId);
+            remembered = true;
+        } catch (_) { /* Keep the exchange in memory. */ }
+    }
+    display.value = location.origin + (exchangeId ? '/#imex=' + exchangeId : '');
+    byId('auto-copy-url').addEventListener('click', async () => {
+        const message = byId('auto-copy-status');
+        try {
+            await navigator.clipboard.writeText(display.value);
+            message.textContent = 'URL copied.';
+        } catch (_) {
+            display.focus();
+            display.select();
+            message.textContent = 'Press Ctrl+C to copy the selected URL.';
+            try { if (document.execCommand('copy')) message.textContent = 'URL copied.'; } catch (_) { /* selected */ }
+        }
+    });
+    if (openAuto) {
+        if (!fromImex || remembered) history.replaceState(null, '', location.pathname + location.search);
+        window.cedos.setAutoEnabled(true);
+        window.cedos.switchModuleSafe('auto');
+    }
 }
 
 function autoFetch(path, options = {}) {
-    const headers = new Headers(options.headers || {});
-    if (hostedAuto()) {
-        const token = autoAccessToken();
-        if (!token) throw new Error('Verify your Auto access code in Step 1 before starting a campaign.');
-        headers.set('Authorization', `Bearer ${token}`);
-    }
-    // On a hosted Space the token must only go to this app's own origin.
-    const server = hostedAuto() ? '' : (window.autoServerUrl || '');
-    return fetch(`${server}${path}`, { ...options, headers });
+    const headers = new Headers(options.headers);
+    if (exchangeId) headers.set('X-CEDOS-Exchange', exchangeId);
+    return fetch(path, { ...options, headers, cache: 'no-store', redirect: 'error' });
 }
 
 function storedCampaignId() {
@@ -91,7 +123,6 @@ function showRecoveryAction(id) {
 async function checkInterruptedSession() {
     const id = storedCampaignId();
     if (!id) return;
-    if (hostedAuto() && !autoAccessToken()) return;
     orphanedCampaignId = id;
     try {
         const response = await autoFetch(`/auto/status?campaign_id=${encodeURIComponent(id)}`);
@@ -634,10 +665,6 @@ function beginOptimization(current) {
 }
 
 export function startAutoLoop(fromMethod = 'bo') {
-    if (hostedAuto() && !autoAccessToken()) {
-        alert('Verify your Auto access code in Step 1 before starting a campaign.');
-        return;
-    }
     if (orphanedCampaignId) {
         alert('Release the interrupted Auto proposal before starting another campaign.');
         return;
@@ -742,48 +769,7 @@ export function initAutoModule() {
     window.autoStopCondition = { type: '', value: '' };
     window.autoCurrentIteration = 0;
     window.autoBestScore = null;
-    byId('auto-server-url-display')?.replaceChildren(document.createTextNode(window.location.origin));
-    if (hostedAuto()) {
-        const accessStatus = byId('auto-access-status');
-        if (accessStatus && autoAccessToken()) accessStatus.textContent = 'Access code saved for this tab.';
-        byId('auto-access-save')?.addEventListener('click', async () => {
-            const field = byId('auto-access-token');
-            const token = field?.value.trim() || '';
-            if (!token) {
-                if (accessStatus) accessStatus.textContent = 'Enter the Auto access code supplied by the Space owner.';
-                return;
-            }
-            if (window.cedos?.campaignActive) {
-                if (accessStatus) accessStatus.textContent = 'Stop the current campaign before changing its access code.';
-                return;
-            }
-            try {
-                if (accessStatus) accessStatus.textContent = 'Checking code…';
-                const response = await fetch('/auto/status', {
-                    headers: { Authorization: `Bearer ${token}` }
-                });
-                if (!response.ok) {
-                    const body = await response.json().catch(() => ({}));
-                    throw new Error(readError(response, body));
-                }
-                sessionStorage.setItem(ACCESS_KEY, token);
-                field.value = '';
-                if (accessStatus) accessStatus.textContent = 'Code verified for this tab.';
-                void checkInterruptedSession();
-            } catch (error) {
-                if (accessStatus) accessStatus.textContent = error.message || 'Unable to verify or save the access code.';
-            }
-        });
-        byId('auto-access-clear')?.addEventListener('click', () => {
-            if (window.cedos?.campaignActive) {
-                if (accessStatus) accessStatus.textContent = 'Stop the current campaign before clearing its access code.';
-                return;
-            }
-            try { sessionStorage.removeItem(ACCESS_KEY); } catch (_) { /* unavailable storage */ }
-            byId('auto-access-token').value = '';
-            if (accessStatus) accessStatus.textContent = 'Access code cleared from this tab.';
-        });
-    }
+    initExchangeUrl();
     byId('check-imex-started')?.addEventListener('change', event => {
         byId('step-2')?.classList.toggle('disabled', !event.target.checked);
         if (byId('check-start-method')) byId('check-start-method').disabled = !event.target.checked;

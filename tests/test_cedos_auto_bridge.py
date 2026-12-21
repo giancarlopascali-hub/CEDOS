@@ -59,26 +59,34 @@ def results(campaign="campaign-1", batch="proposal-1", first="0.4"):
     ("POST", "/auto/stop"),
     ("GET", "/auto/status"),
 ])
-def test_hosted_auto_requires_configured_token(client, monkeypatch, method, path):
+def test_hosted_auto_requires_a_valid_exchange_url(client, monkeypatch, method, path):
     monkeypatch.setenv("SPACE_ID", "realgcp/CEDOS")
-    monkeypatch.delenv("CEDOS_AUTO_TOKEN", raising=False)
-    assert client.open(path, method=method).status_code == 503
-    monkeypatch.setenv("CEDOS_AUTO_TOKEN", "a-long-owner-controlled-space-token")
-    assert client.open(path, method=method).status_code == 401
-    assert client.open(path, method=method, headers={
-        "Authorization": "Bearer a-wrong-token"
-    }).status_code == 401
+    for headers in ({}, {"X-CEDOS-Exchange": "incomplete"}):
+        response = client.open(path, method=method, headers=headers)
+        assert response.status_code == 400 and response.json["connection_url_required"]
 
 
-def test_hosted_auto_token_allows_exchange_but_not_needed_for_export(client, monkeypatch):
+def test_hosted_urls_have_independent_campaigns_and_export_is_public(client, monkeypatch):
     monkeypatch.setenv("SPACE_ID", "realgcp/CEDOS")
-    monkeypatch.setenv("CEDOS_AUTO_TOKEN", "a-long-owner-controlled-space-token")
-    headers = {"Authorization": "Bearer a-long-owner-controlled-space-token"}
+    headers = {"X-CEDOS-Exchange": "a" * 64}
+    other = {"X-CEDOS-Exchange": "b" * 64}
     assert client.post("/auto/proposal", json=proposal(), headers=headers).status_code == 200
     fetched = client.get("/auto/proposal", headers=headers)
     assert fetched.status_code == 200
     assert fetched.get_json()["proposal_id"] == "proposal-1"
     assert client.get("/auto/status", headers=headers).get_json()["status"] == "leased"
+    assert client.get("/auto/status", headers=other).json["status"] == "idle"
+    assert client.get("/auto/proposal", headers=other).status_code == 204
+    assert client.post("/auto/stop", headers=other, json={"campaign_id": "campaign-1"}).status_code == 409
+    assert client.post("/auto/results", headers=other, json=results()).status_code == 409
+    assert client.post("/auto/proposal", headers=other, json=proposal()).status_code == 200
+    assert client.post("/auto/proposal/proposal-1/ack", headers=headers, json={"campaign_id":"campaign-1"}).status_code == 200
+    assert client.post("/auto/results", headers=headers, json=results()).status_code == 200
+    reply = client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1", headers=other)
+    assert reply.status_code == 202
+    assert "no-store" in reply.headers["Cache-Control"] and "X-CEDOS-Exchange" in reply.headers["Vary"]
+    assert client.post("/auto/stop", headers=other, json={"campaign_id": "campaign-1"}).status_code == 200
+    assert client.get("/auto/status", headers=headers).json["status"] == "results_ready"
     assert client.post("/export", json={"columns": ["x"], "data": [[1]]}).status_code == 200
 
 
@@ -184,3 +192,43 @@ def test_folder_keeps_bad_result_file_for_correction(client, tmp_path):
     assert result_path.exists()
     assert any("row IDs must match" in line for line in logs)
     assert client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1").status_code == 202
+
+
+def test_instrument_named_csv_matches_batch_and_moved_proposals_are_not_redispatched(client, tmp_path):
+    client.post("/auto/proposal", json=proposal())
+    responsive = False
+
+    def requester(method, path, payload=None):
+        if path.endswith("/ack") and not responsive:
+            return 503, {}
+        response = client.open(path, method=method, json=payload)
+        return response.status_code, response.get_json(silent=True)
+
+    bridge = FolderBridge("http://unused", tmp_path / "out", tmp_path / "in", requester=requester,
+                          journal_dir=tmp_path / "journal", instrument_csv=True)
+    assert bridge.poll_once() is False
+    exported, = (tmp_path / "out").glob("*.csv")
+    exported.unlink()  # The instrument has picked up the batch.
+    client.post("/auto/proposal/proposal-1/release", json={"campaign_id":"campaign-1"})
+    responsive = True
+    assert bridge.poll_once() and not exported.exists()
+    (tmp_path / "in" / "Results_analyzer.csv").write_text("row_id,Yield\nrow-2,8\nrow-1,6\n")
+    assert bridge.poll_once()
+    assert not (tmp_path / "in" / "Results_analyzer.csv").exists()
+    assert len(list((tmp_path / "in").glob("SENT_Results_*.csv"))) == 1
+    response = client.get("/auto/results?campaign_id=campaign-1&proposal_id=proposal-1")
+    assert response.json["rows"] == [{"row_id":"row-1","Yield":"6"}, {"row_id":"row-2","Yield":"8"}]
+
+
+def test_idle_private_polls_do_not_reserve_server_slots(client, monkeypatch):
+    from src.api import auto_routes
+    monkeypatch.setenv("SPACE_ID", "realgcp/CEDOS")
+    monkeypatch.setattr(auto_routes, "_MAX_EXCHANGES", 1)
+    a, b = ({"X-CEDOS-Exchange": c * 64} for c in ("a", "b"))
+    assert client.get("/auto/status", headers=a).json["status"] == "idle"
+    assert client.post("/auto/proposal", headers=a, json={}).status_code == 400
+    assert client.post("/auto/proposal", headers=b, json=proposal()).status_code == 200
+    assert client.post("/auto/proposal", headers=a, json=proposal()).status_code == 503
+    assert client.get("/auto/status", headers=b).json["status"] == "pending"
+    client.post("/auto/stop", headers=b, json={"campaign_id":"campaign-1"})
+    assert client.post("/auto/proposal", headers=a, json=proposal()).status_code == 200

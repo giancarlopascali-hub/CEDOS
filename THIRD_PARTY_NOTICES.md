@@ -34,6 +34,10 @@ These packages may install transitive dependencies with additional licence
 terms. Their installed metadata and licence files remain part of their
 respective distributions.
 
+## CEDOS-IMEX for Windows
+
+The CEDOS-IMEX Windows companion additionally includes pySerial 3.5 and PyUSB 1.3.1 (BSD), libusb-package 1.0.30.1 (Apache 2.0), and its libusb 1.0.30 dynamic library (LGPL 2.1 or later). Driver notices are included in the executable. The build script and pinned dependencies are in this repository. [pySerial source](https://github.com/pyserial/pyserial/tree/v3.5), [PyUSB source](https://github.com/pyusb/pyusb/tree/v1.3.1), [libusb-package distribution](https://pypi.org/project/libusb-package/1.0.30.1/) and [libusb source](https://github.com/libusb/libusb/tree/v1.0.30).
+
 ## Externally loaded web resources
 
 These resources are requested from third-party services at runtime and are not

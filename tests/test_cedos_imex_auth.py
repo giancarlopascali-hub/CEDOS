@@ -1,4 +1,4 @@
-"""The folder companion sends its access token only to safe destinations."""
+"""Connection links address one exchange without leaking its ID on redirect."""
 
 import pytest
 
@@ -18,7 +18,7 @@ class EmptyResponse:
         return b""
 
 
-def test_hosted_request_sends_bearer_token(monkeypatch):
+def test_hosted_request_uses_only_private_nonredirected_header(monkeypatch):
     captured = []
 
     def fake_urlopen(request, timeout):
@@ -26,19 +26,33 @@ def test_hosted_request_sends_bearer_token(monkeypatch):
         return EmptyResponse()
 
     monkeypatch.setattr(cedos_imex.urllib.request, "urlopen", fake_urlopen)
-    status, body = cedos_imex.api_request(
-        "https://realgcp-cedos.hf.space", "GET", "/auto/proposal", token="private-token"
-    )
+    key = "a" * 64
+    status, body = cedos_imex.api_request("https://realgcp-cedos.hf.space/#imex=" + key, "GET", "/auto/proposal")
     assert (status, body) == (204, None)
-    assert captured[0][0].get_header("Authorization") == "Bearer private-token"
+    request = captured[0][0]
+    assert request.full_url == "https://realgcp-cedos.hf.space/auto/proposal"
+    assert key in request.unredirected_hdrs.values() and key not in request.headers.values()
+    assert not request.has_header("Authorization")
 
 
-def test_token_refuses_remote_plain_http(monkeypatch):
+def test_private_link_refuses_remote_plain_http(monkeypatch):
     def fail_if_called(*_args, **_kwargs):
         raise AssertionError("A request must not be made over plain HTTP")
 
     monkeypatch.setattr(cedos_imex.urllib.request, "urlopen", fail_if_called)
     with pytest.raises(ValueError, match="HTTPS"):
         cedos_imex.api_request(
-            "http://example.com", "GET", "/auto/proposal", token="private-token"
+            "http://example.com/#imex=" + "a" * 64, "GET", "/auto/proposal"
         )
+
+
+@pytest.mark.parametrize("url", ["https://host/#imex=short", "https://host/path", "https://user@host", "file:///tmp/"])
+def test_reject_invalid_connection_link(url):
+    with pytest.raises(ValueError):
+        cedos_imex.connection_parts(url)
+
+
+def test_local_address_and_scoped_loopback():
+    base = "http://127.0.0.1:5002"
+    assert cedos_imex.connection_parts(base + "/") == (base, "")
+    assert cedos_imex.connection_parts(base + "/#imex=" + "b" * 64) == (base, "b" * 64)

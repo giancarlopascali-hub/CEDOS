@@ -176,6 +176,9 @@ header p {
     box-shadow: inset 0 0 0 1px #f0b7cf;
 }
 
+.imex-url-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin: 0.65rem 0; }
+.imex-url-controls input { width: min(100%, 32rem); min-width: 0; }
+
 .module-btn[data-module="auto"].active {
     color: #fff;
     background: #9d174d;

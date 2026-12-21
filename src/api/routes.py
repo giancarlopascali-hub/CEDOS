@@ -42,6 +42,7 @@ from src.api.bo_worker import (
 )
 from src.api.transfer_duplicates import filter_transfer_duplicates
 from src.api.transfer_performance import normalize_transfer_performance
+from src.api.hosting import is_hosted_environment as _is_hosted_environment
 from src.core.sa import run_sa, estimate_sa, AnalysisCancelled
 from src.core.constraints import (
     validate_feature_constraints,
@@ -219,17 +220,6 @@ def _validate_transfer_surface_prerequisites(priors):
             'response surface. The plot uses only rows filtered by the '
             'selected transfer conditions.'
         )
-
-
-def _is_hosted_environment():
-    environment = os.environ.get('ENVIRONMENT', '').strip().lower()
-    hostname = (request.host or '').split(':', 1)[0].strip().lower()
-    return (
-        environment in ('production', 'prod')
-        or bool(os.environ.get('SPACE_ID'))
-        or bool(os.environ.get('HF_SPACE'))
-        or hostname.endswith('.hf.space')
-    )
 
 
 def _validate_bo_surface_row_count(data):

@@ -54,7 +54,8 @@ class HostedUiTests(unittest.TestCase):
         with patch.dict(os.environ, {'SPACE_ID': 'realgcp/CEDOS'}, clear=True), app.test_client() as client:
             response = client.get('/')
         self.assertIn(b'data-hosted-environment="true"', response.data)
-        self.assertIn(b'id="auto-access-token" type="password"', response.data)
+        self.assertIn(b'id="auto-copy-url"', response.data)
+        self.assertNotIn(b'id="auto-access-token"', response.data)
 
     def test_local_auto_does_not_ask_for_a_hosted_token(self):
         with patch.dict(os.environ, {}, clear=True), app.test_client() as client:
