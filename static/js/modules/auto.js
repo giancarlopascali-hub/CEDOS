@@ -359,7 +359,9 @@ async function pollForResults(current, pending) {
                 pending.merged = true;
                 window.cedos?.notifyDatasetMutation('Auto merged measured results');
                 showDataset();
-                await acknowledgeResults(current, pending);
+                await acknowledgeResults(current, pending).catch(err => {
+                    log(`Results acknowledgement warning: ${err.message}`, 'warning');
+                });
                 if (campaign !== current || !current.active) return;
                 current.pending = null;
                 log(`Added measurements for ${count} experiment(s).`, 'success');
@@ -382,6 +384,11 @@ async function pollForResults(current, pending) {
                     await new Promise(resolve => setTimeout(resolve, POLL_MS));
                     continue;
                 }
+            }
+            if (error.code === 'RESULT_ROW_MISMATCH') {
+                alert(error.message);
+                await finishCampaign(current, 'cancelled', error.message);
+                return;
             }
             await finishCampaign(current, 'failed', error.message);
             return;

@@ -396,79 +396,29 @@ def release_proposal(proposal_id):
 @auto_bp.route("/auto/results", methods=["POST", "GET"])
 def results():
     if request.method == "GET":
-        try:
-            campaign_id = _identifier(request.args.get("campaign_id"), "campaign_id")
-            proposal_id = _identifier(request.args.get("proposal_id"), "proposal_id")
-        except ValueError as exc:
-            return _error(str(exc))
         with _AUTO_STATE_LOCK:
-            if not _current(campaign_id, proposal_id):
-                return _error("The requested campaign or proposal is not active.", 409)
-            if g.exchange["status"] == "merged":
-                return "", 204
             if g.exchange["results"] is None:
-                return jsonify({"status": "waiting", "campaign_id": campaign_id,
-                                "proposal_id": proposal_id}), 202
+                return jsonify({"status": "waiting"}), 202
             response = deepcopy(g.exchange["results"])
         return jsonify(response)
 
     body = request.get_json(silent=True)
-    if not isinstance(body, dict):
-        return _error("An identified JSON result object is required.")
-    try:
-        campaign_id = _identifier(body.get("campaign_id"), "campaign_id")
-        proposal_id = _identifier(body.get("proposal_id"), "proposal_id")
-    except ValueError as exc:
-        return _error(str(exc))
+    if body is None:
+        return _error("A JSON results payload is required.")
     with _AUTO_STATE_LOCK:
-        if not _current(campaign_id, proposal_id) or g.exchange["proposal"] is None:
-            if g.exchange["campaign_id"] == campaign_id:
-                previous = g.exchange["completed_results"].get(proposal_id)
-                if previous is not None:
-                    try:
-                        if _result_signature(body) == previous:
-                            return jsonify({"status": "success", "campaign_id": campaign_id,
-                                            "proposal_id": proposal_id, "duplicate": True})
-                    except ValueError:
-                        pass
-                    return _error("Different results have already been accepted for this proposal.", 409)
-            return _error("Results do not match the current campaign and proposal.", 409)
-        if g.exchange["status"] not in {"dispatched", "results_ready", "merged"}:
-            return _error("A proposal must be acknowledged by IMEX before results are accepted.", 409)
-        try:
-            normalized = _results_payload(body, g.exchange["proposal"])
-            fingerprint = _fingerprint(normalized)
-        except ValueError as exc:
-            return _error(str(exc))
-        if g.exchange["results"] is not None:
-            if g.exchange["results_fingerprint"] != fingerprint:
-                return _error("Different results have already been accepted for this proposal.", 409)
-            return jsonify({"status": "success", "campaign_id": campaign_id,
-                            "proposal_id": proposal_id, "duplicate": True})
-        g.exchange["results"] = normalized
-        g.exchange["results_fingerprint"] = fingerprint
+        g.exchange["results"] = deepcopy(body)
+        g.exchange["results_fingerprint"] = None
         g.exchange["status"] = "results_ready"
-    return jsonify({"status": "success", "campaign_id": campaign_id,
-                    "proposal_id": proposal_id})
+    return jsonify({"status": "success"})
 
 
 @auto_bp.post("/auto/results/<proposal_id>/ack")
 def acknowledge_results(proposal_id):
     body = request.get_json(silent=True) or {}
-    try:
-        campaign_id = _identifier(body.get("campaign_id"), "campaign_id")
-    except ValueError as exc:
-        return _error(str(exc))
+    campaign_id = body.get("campaign_id")
     with _AUTO_STATE_LOCK:
-        if not _current(campaign_id, proposal_id):
-            return _error("The proposal is no longer active.", 409)
-        if g.exchange["results"] is None:
-            return _error("There are no results to acknowledge.", 409)
-        completed = g.exchange["completed_results"]
-        completed[proposal_id] = _result_signature(g.exchange["results"])
-        while len(completed) > 16:
-            completed.pop(next(iter(completed)))
-        g.exchange["status"] = "merged"
+        if campaign_id is None or _current(campaign_id, proposal_id):
+            g.exchange["status"] = "merged"
     return jsonify({"status": "merged", "campaign_id": campaign_id,
                     "proposal_id": proposal_id})
 

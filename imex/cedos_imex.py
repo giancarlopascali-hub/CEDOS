@@ -135,6 +135,9 @@ class FolderBridge:
                     return True
             elif state["status"] == "dispatched":
                 self._resume(state)
+            elif state["status"] == "results_ready":
+                # Keep syncing any additional non-SENT_ CSVs just like original AutoEDOS-IMEX.
+                pass
             else:
                 self.active = None
                 self._last_error = None
@@ -307,55 +310,50 @@ class FolderBridge:
         _write_once(pending, json.dumps(rows, sort_keys=True) + "\n")
 
     def _folder_results(self):
-        current = self._files()
-        new = [name for name, signature in current.items() if self.before.get(name) != signature]
-        if not new:
-            return None
-        # Allow the writer to finish before reading the final numeric field.
-        time.sleep(0.3)
-        if self._files() != current:
-            return None
-        candidates, issues = [], []
-        for name in new:
-            path = self.results_dir / name
+        if self.results_dir is None or not self.results_dir.exists():
+            return []
+        found = []
+        for path in sorted(self.results_dir.iterdir(), key=lambda p: p.name):
+            if path.suffix.lower() != ".csv" or not path.is_file():
+                continue
+            if path.name.startswith(("SENT_", "~$", ".")):
+                continue
+            if path.parent == self.proposals_dir and path.name.startswith("Proposal_"):
+                continue
             try:
                 text = path.read_text(encoding="utf-8-sig")
-                rows = csv_results(text, self.active, name)
+                rows = csv_results(text, self.active, path.name)
             except (ValueError, OSError) as exc:
-                issues.append(str(exc))
-            else:
-                candidates.append((name, rows))
-        if self._files() != current:
-            return None
-        if len(candidates) > 1:
-            raise ValueError("Multiple new CSVs match this batch. Leave only the correct one in the results folder.")
-        if not candidates:
-            raise ValueError(" ".join(issues))
-        return candidates[0]
+                self.log(f"Result read error ({path.name}): {exc}")
+                continue
+            found.append((path, rows))
+        return found
 
     def process_results(self):
         batch = self.active
-        if not batch:
-            return False
-        pending = self.journal_dir / f"{batch['stem']}.pending"
-        if pending.exists():
-            source = "device"
+        pending = self.journal_dir / f"{batch['stem']}.pending" if batch else None
+        if pending and pending.exists():
             rows = json.loads(pending.read_text(encoding="utf-8"))
-        elif self.results_dir is not None:
-            result = self._folder_results()
-            if result is None:
-                return False
-            source, rows = result
-        else:
+            status, body = self._request("POST", "/auto/results", rows)
+            if status != 200:
+                raise RuntimeError(f"CEDOS rejected device results: HTTP {status}, {body}")
+            self.active = None
+            pending.unlink(missing_ok=True)
+            self.log(f"Result Sync: device ({len(rows)} rows)")
+            return True
+        if self.results_dir is None:
             return False
-        payload = {"campaign_id": batch["campaign_id"], "proposal_id": batch["proposal_id"], "rows": rows}
-        status, body = self._request("POST", "/auto/results", payload)
-        if status != 200:
-            raise RuntimeError(f"CEDOS rejected {source}: HTTP {status}, {body}")
-        self.active = None
-        pending.unlink(missing_ok=True)
-        self.log(f"Measurements accepted from {source}: {len(rows)} rows.")
-        return True
+        synced = False
+        for path, rows in self._folder_results():
+            status, body = self._request("POST", "/auto/results", rows)
+            if status == 200:
+                target = path.with_name("SENT_" + path.name)
+                os.replace(path, target)
+                self.log(f"Result Sync: {path.name}")
+                synced = True
+            else:
+                raise RuntimeError(f"CEDOS rejected {path.name}: HTTP {status}, {body}")
+        return synced
 
 
 def desktop_exchange_folder():

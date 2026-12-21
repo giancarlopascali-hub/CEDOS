@@ -196,9 +196,12 @@ def send_hardware_result(page, measured=42):
         assert list(exported[0]) == (['x', 'z'] if 'source' in proposal['columns'] else ['x'])
         assert len(exported) == len(proposal['row_ids'])
         analyzer = incoming / 'measured.csv'
-        analyzer.write_text('y\n' + f'{measured}\n' * len(exported), encoding='utf-8')
+        if isinstance(measured, str):
+            analyzer.write_text(measured, encoding='utf-8')
+        else:
+            analyzer.write_text('y\n' + f'{measured}\n' * len(exported), encoding='utf-8')
         assert bridge.poll_once()
-        assert list(incoming.iterdir()) == [analyzer]
+        assert [p.name for p in incoming.iterdir()] == ['SENT_measured.csv']
         return dict(proposal, rows=[proposal['proposed_rows'][key] for key in proposal['row_ids']])
 
 
@@ -419,6 +422,47 @@ def run_reload_recovery(browser):
     return 'reload recovery releases orphaned proposal'
 
 
+def run_blank_objective(browser, transfer=False):
+    page, errors = make_page(browser)
+    page.on('dialog', lambda dialog: dialog.accept())
+    page.locator('#cedos-auto-toggle').check()
+    page.locator('#cedos-transbo-toggle').set_checked(transfer)
+    configure_existing_data(page, transfer)
+    start_direct_optimizer(page)
+    csv_body = 'x,z,y\n4,4,\n' if transfer else 'x,y\n4,\n'
+    send_hardware_result(page, measured=csv_body)
+    page.wait_for_function("window.cedos.campaignState === 'completed'", timeout=20000)
+    row = page.evaluate('window.currentData[window.currentData.length - 1]')
+    assert row[-1] == '', row
+    if transfer:
+        assert row[2] == 'B', row
+    assert not errors, errors
+    page.close()
+    return f"{'TransBO' if transfer else 'BO'} accepts blank objective cell and completes"
+
+
+def run_row_mismatch(browser, transfer=False):
+    page, errors = make_page(browser)
+    dialogs = []
+    def accept(dialog):
+        dialogs.append(dialog.message)
+        dialog.accept()
+    page.on('dialog', accept)
+    page.locator('#cedos-auto-toggle').check()
+    page.locator('#cedos-transbo-toggle').set_checked(transfer)
+    configure_existing_data(page, transfer)
+    start_direct_optimizer(page)
+    before_len = page.evaluate('window.currentData.length')
+    send_hardware_result(page, measured='y\n10\n20\n')
+    page.wait_for_function("window.cedos.campaignState === 'cancelled'", timeout=20000)
+    assert any('Mismatch: Received 2 objective results from IMEX, but expected 1' in msg for msg in dialogs), dialogs
+    after_len = page.evaluate('window.currentData.length')
+    assert after_len == before_len - 1, (before_len, after_len)
+    assert not errors, errors
+    page.close()
+    return f"{'TransBO' if transfer else 'BO'} alerts, stops and drops empty pending rows on mismatch"
+
+
 if __name__ == '__main__':
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=CHROME)
@@ -427,6 +471,9 @@ if __name__ == '__main__':
                 print('PASS:', run_manual_csv(browser, module))
             for transfer in (False, True):
                 print('PASS:', run_auto_unlock(browser, transfer))
+            for transfer in (False, True):
+                print('PASS:', run_blank_objective(browser, transfer))
+                print('PASS:', run_row_mismatch(browser, transfer))
             for result in [run_pairing(browser), run_direct(browser), run_direct(browser, True),
                            run_doe_handoff(browser), run_reload_recovery(browser)]:
                 print('PASS:', result)

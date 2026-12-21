@@ -50,53 +50,62 @@ export function buildProposalRows(columns, featureNames, suggestions, priorDefau
     return rows;
 }
 
-export function mergeProposalResults({
-    campaign_id, proposal_id, rows: measuredRows
-}, pending, dataset, columns, objectiveNames, priorDefaults = {}) {
-    if (!pending || campaign_id !== pending.campaign_id || proposal_id !== pending.proposal_id) {
-        throw new Error('The hardware results belong to a different campaign or proposal.');
+export function mergeProposalResults(
+    payload, pending, dataset, columns, objectiveNames, priorDefaults = {}
+) {
+    if (!pending) {
+        throw new Error('No pending proposal is waiting for hardware results.');
     }
-    if (!Array.isArray(measuredRows) || measuredRows.length !== pending.rows.length) {
-        throw new Error('The hardware result count does not match the dispatched proposal.');
+    const measuredRows = Array.isArray(payload) ? payload : payload?.rows;
+    if (!Array.isArray(measuredRows)) {
+        throw new Error('The hardware results payload is not a list of rows.');
+    }
+    if (measuredRows.length !== pending.rows.length) {
+        const error = new Error(
+            `Mismatch: Received ${measuredRows.length} objective results from IMEX, ` +
+            `but expected ${pending.rows.length} (pending features waiting for results). Stopping cycle.`
+        );
+        error.code = 'RESULT_ROW_MISMATCH';
+        throw error;
     }
     const byId = new Map(pending.rows.map(row => [row.row_id, row]));
-    const seen = new Set();
+    const useIds = measuredRows.length > 0 && measuredRows.every(
+        measured => measured && typeof measured.row_id === 'string' && byId.has(measured.row_id)
+    ) && new Set(measuredRows.map(m => m.row_id)).size === pending.rows.length;
+
     const assignments = [];
-    for (const measured of measuredRows) {
-        const row = byId.get(measured?.row_id);
-        if (!row || seen.has(measured.row_id)) {
-            throw new Error('The hardware results contain an unknown or duplicate row ID.');
-        }
-        if (!dataset.includes(row.datasetRow)) {
+    measuredRows.forEach((measured, rowIdx) => {
+        const target = useIds ? byId.get(measured.row_id) : pending.rows[rowIdx];
+        if (!target || !dataset.includes(target.datasetRow)) {
             throw new Error('The pending dataset changed before its hardware results arrived.');
         }
-        seen.add(measured.row_id);
-        for (const [name, expected] of Object.entries(priorDefaults)) {
-            if (Object.hasOwn(measured, name) && String(measured[name]) !== String(expected)) {
-                throw new Error(`The measured Prior Target for ${name} differs from the dispatched proposal.`);
-            }
-        }
         for (const name of objectiveNames) {
-            const number = Number(measured[name]);
-            if (measured[name] === '' || measured[name] === null || measured[name] === undefined
-                || typeof measured[name] === 'boolean'
-                || !Number.isFinite(number)) {
-                throw new Error(`A measured value for objective ${name} is missing or not finite.`);
-            }
             const index = columns.indexOf(name);
-            if (index < 0) throw new Error(`Objective ${name} is absent from the dataset.`);
-            assignments.push([row.datasetRow, index, number]);
+            if (index < 0) continue;
+            const raw = measured && typeof measured === 'object' ? measured[name] : undefined;
+            const trimmed = typeof raw === 'string' ? raw.trim() : raw;
+            const asNumber = trimmed !== '' && trimmed !== null && trimmed !== undefined && typeof trimmed !== 'boolean'
+                ? Number(trimmed) : NaN;
+            const value = raw === undefined || raw === null ? ''
+                : (Number.isFinite(asNumber) ? asNumber : raw);
+            assignments.push([target.datasetRow, index, value]);
         }
-    }
-    if (seen.size !== byId.size) throw new Error('One or more proposal rows have no measured result.');
-    for (const [row, index, number] of assignments) row[index] = number;
+    });
+    for (const [row, index, value] of assignments) row[index] = value;
     return measuredRows.length;
 }
 
 export function removePendingProposalRows(dataset, pending) {
     if (!Array.isArray(dataset) || !pending?.rows) return dataset;
     const ownedRows = new Set(pending.rows.map(row => row.datasetRow));
-    return dataset.filter(row => !ownedRows.has(row));
+    const objIndices = (pending.objectiveNames || [])
+        .map(name => (pending.columns || []).indexOf(name))
+        .filter(index => index >= 0);
+    if (!objIndices.length) return dataset.filter(row => !ownedRows.has(row));
+    return dataset.filter(row => {
+        if (!ownedRows.has(row)) return true;
+        return !objIndices.every(colIdx => String(row[colIdx] ?? '').trim() === '');
+    });
 }
 
 export function scoreReference(dataset, columns, objectives) {
