@@ -40,7 +40,7 @@ jobs:
 
           **Hardware Control** sends proposals and **Analytics Readout** receives measurements. Each tab defaults to **Local Folder** and also offers **Serial (COM)**, **Network (TCP/UDP)** and **USB (Direct)**. Choose each direction independently, then click **Start bridge service**.
 
-          IMEX sends the selected features and waits for the analyzer. Return a CSV with the objective names as headers and one row per experiment in proposal order. You can reuse the same filename. The activity log flags incomplete batches for correction. Direct connections can return ordered JSON rows or CSV.
+          IMEX sends the selected features and waits for the analyzer. Any new CSV in the results folder (not starting with `SENT_`) is forwarded immediately to CEDOS and renamed with a `SENT_` prefix. Incomplete/blank objective cells are passed through and row-count mismatches are handled by CEDOS. Direct connections can return ordered JSON rows or CSV.
 
           The [Auto & IMEX Guide](https://realgcp-cedos.hf.space/auto-guide) explains how to start with DoE, BO or TransBO and return measured batches.
           '@

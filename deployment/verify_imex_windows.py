@@ -64,12 +64,12 @@ def check_exchange(exe, server, client, folder, key):
     result = folder / "results" / "Analyzer.csv"
     result.write_text("y\n7.5\n3.1\n", encoding="utf-8")
     subprocess.run(command, check=True, timeout=45)
-    assert list((folder / "results").iterdir()) == [result]
-    assert result.read_text(encoding="utf-8") == "y\n7.5\n3.1\n"
+    sent = folder / "results" / "SENT_Analyzer.csv"
+    assert not result.exists() and sent.exists()
+    assert sent.read_text(encoding="utf-8") == "y\n7.5\n3.1\n"
     reply = client.get("/auto/results", query_string={"campaign_id": "release-check", "proposal_id": "batch-1"},
                        headers=headers)
-    assert reply.status_code == 200 and reply.json["rows"] == [
-        {"row_id": "row-1", "y": "7.5"}, {"row_id": "row-2", "y": "3.1"}]
+    assert reply.status_code == 200 and reply.json == [{"y": "7.5"}, {"y": "3.1"}]
 
 
 def check_connection_controls(server, folder, client):
@@ -127,16 +127,13 @@ def check_connection_controls(server, folder, client):
                 with peer, peer.makefile("rb") as stream:
                     batch = json.loads(stream.readline())
                 assert batch == {"features_only": [{"x": 2}, {"x": 5}]}
-                # The analyzer may immediately correct an invalid instrument reply.
-                analyzer.sendto(b'{"rows":[{"x":3,"y":99},{"x":5,"y":8}]}\n', readout_address)
+                # The analyzer sends a CSV readout which is forwarded positionally.
                 analyzer.sendto(b"y\n7.5\n3.1\n", readout_address)
                 query = dict(campaign_id="release-check", proposal_id="batch-1")
                 def received():
                     response = client.get("/auto/results", headers=headers, query_string=query)
-                    return response.status_code == 200 and response.json["rows"] == [
-                        {"row_id": "row-1", "y": "7.5"}, {"row_id": "row-2", "y": "3.1"}]
+                    return response.status_code == 200 and response.json == [{"y": "7.5"}, {"y": "3.1"}]
                 wait_until(received, "measurement from UDP readout")
-                wait_until(lambda: "changes proposed x" in form.activity.get("1.0", "end"), "rejected readout in activity log")
                 form.connect_button.invoke()
                 wait_until(lambda: form.status.get() == "Disconnected", "close network connections")
     finally:
