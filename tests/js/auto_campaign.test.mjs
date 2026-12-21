@@ -5,7 +5,7 @@ import {
     scoreReference, bestMeasuredScore, evaluateMeasuredStop
 } from '../../static/js/modules/auto_campaign.js';
 
-test('identified measurements update only proposal-owned rows and retain Prior Targets', () => {
+test('positional measurements update only proposal-owned rows, allow blanks, retain Prior Targets, and reject row count mismatch', () => {
     const columns = ['temperature', 'source', 'yield'];
     const historicalBlank = [20, 'old', ''];
     const dataset = [historicalBlank, [21, 'old', 4]];
@@ -15,20 +15,17 @@ test('identified measurements update only proposal-owned rows and retain Prior T
     };
     dataset.push(rows[0].datasetRow);
     assert.deepEqual(rows[0].datasetRow, [22, 'new', '']);
-    assert.throws(() => mergeProposalResults({
-        campaign_id: 'campaign-2', proposal_id: 'proposal-1',
-        rows: [{ row_id: rows[0].row_id, yield: 7 }]
-    }, pending, dataset, columns, ['yield'], { source: 'new' }), /different campaign/);
-    assert.throws(() => mergeProposalResults({
-        campaign_id: 'campaign-1', proposal_id: 'proposal-1',
-        rows: [{ row_id: rows[0].row_id, source: 'old', yield: 7 }]
-    }, pending, dataset, columns, ['yield'], { source: 'new' }), /Prior Target/);
+    assert.throws(() => mergeProposalResults(
+        [{ yield: 7 }, { yield: 8 }],
+        pending, dataset, columns, ['yield'], { source: 'new' }
+    ), err => err.code === 'RESULT_ROW_MISMATCH' && /Received 2.*expected 1/.test(err.message));
     assert.equal(rows[0].datasetRow[2], '');
-    mergeProposalResults({
-        campaign_id: 'campaign-1', proposal_id: 'proposal-1',
-        rows: [{ row_id: rows[0].row_id, yield: 7 }]
-    }, pending, dataset, columns, ['yield'], { source: 'new' });
+    mergeProposalResults([{ yield: '' }], pending, dataset, columns, ['yield'], { source: 'new' });
+    assert.equal(rows[0].datasetRow[2], '');
+    assert.equal(rows[0].datasetRow[1], 'new');
+    mergeProposalResults([{ yield: '7' }], pending, dataset, columns, ['yield'], { source: 'new' });
     assert.equal(rows[0].datasetRow[2], 7);
+    assert.equal(rows[0].datasetRow[1], 'new');
     assert.equal(historicalBlank[2], '');
 });
 
