@@ -261,6 +261,34 @@ def run_manual_csv(browser, module):
     return f'{module} manual feature export and ordered objective import'
 
 
+def run_auto_unlock(browser, transfer=False):
+    page, errors = make_page(browser)
+    module = 'tbo' if transfer else 'bo'
+    prefix = 'tbo-' if transfer else ''
+    toggle = page.locator('#cedos-auto-toggle')
+    notice = page.locator('#cedos-notice')
+    toggle.check()
+    page.locator('#cedos-transbo-toggle').set_checked(transfer)
+    configure_existing_data(page, transfer)
+    start_direct_optimizer(page)
+    page.locator(f'.module-btn[data-module="{module}"]').click()
+    run = page.locator(f'#{prefix}run-btn')
+    run.click()
+    assert notice.is_visible() and 'Manual runs' in notice.inner_text()
+    assert toggle.is_disabled()
+    page.locator('.module-btn[data-module="auto"]').click()
+    page.locator('#execute-autobo-btn').click()
+    page.wait_for_function("window.cedos.campaignState === 'cancelled'")
+    assert notice.is_hidden() and not notice.text_content()
+    toggle.uncheck()
+    page.locator(f'.module-btn[data-module="{module}"]').click()
+    run.click()
+    page.locator(f'#{prefix}results-section').wait_for(state='visible', timeout=15000)
+    assert notice.is_hidden() and not errors, errors
+    page.close()
+    return f'{module} manual run after stopping and hiding Auto'
+
+
 def run_direct(browser, transfer=False):
     page, errors = make_page(browser)
     auto_guide = page.locator('a[href="/auto-guide"]').first
@@ -397,6 +425,8 @@ if __name__ == '__main__':
         try:
             for module in ('doe', 'bo', 'tbo'):
                 print('PASS:', run_manual_csv(browser, module))
+            for transfer in (False, True):
+                print('PASS:', run_auto_unlock(browser, transfer))
             for result in [run_pairing(browser), run_direct(browser), run_direct(browser, True),
                            run_doe_handoff(browser), run_reload_recovery(browser)]:
                 print('PASS:', result)

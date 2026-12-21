@@ -99,12 +99,17 @@ const cedos = {
                 && window.currentModule === this.activeOptimizer);
     },
 
-    showNotice(message, error = false) {
+    showNotice(message, error = false, scope = '') {
         const notice = document.getElementById('cedos-notice');
         if (!notice) return;
+        notice.dataset.scope = scope;
         notice.textContent = message;
         notice.classList.toggle('hidden', !message);
         notice.classList.toggle('cedos-notice-error', error);
+    },
+
+    showLockNotice(message) {
+        this.showNotice(message, true, 'lock');
     },
 
     captureRevision() {
@@ -187,6 +192,10 @@ const cedos = {
 
     syncEditability() {
         this.syncDatasetSections();
+        // Retire only the warning tied to the lock, preserving other notices such as Prior changes.
+        if (this.canEditDataset() && document.getElementById('cedos-notice')?.dataset.scope === 'lock') {
+            this.showNotice('');
+        }
         document.querySelectorAll('.module-view:not(#auto-module) input, .module-view:not(#auto-module) select, .module-view:not(#auto-module) textarea, #upload-section input').forEach(control => {
             // Plot selection changes only the view, including during Auto runs.
             if (control.closest('.objective-trend-options')) return;
@@ -281,7 +290,7 @@ const cedos = {
 
     setTransBOEnabled(enabled) {
         if (this.campaignActive || this.manualJobActive) {
-            this.showNotice('Finish the current job or Auto campaign before changing the optimizer.', true);
+            this.showLockNotice('Finish the current job or Auto campaign before changing the optimizer.');
             this.syncVisibility();
             return false;
         }
@@ -313,7 +322,7 @@ const cedos = {
 
     setAutoEnabled(enabled) {
         if (this.campaignActive || this.manualJobActive) {
-            this.showNotice('Finish the current job or Auto campaign before changing Auto visibility.', true);
+            this.showLockNotice('Finish the current job or Auto campaign before changing Auto visibility.');
             this.syncVisibility();
             return false;
         }
@@ -365,18 +374,18 @@ export function initCEDOS(renderModule) {
             || target.id?.endsWith('-setup-download-btn')) return;
         if (cedos.campaignActive && /^(doe-run-btn|run-btn|tbo-run-btn|sa-run-btn|commit-suggestions-btn|doe-commit-suggestions-btn|tbo-commit-suggestions-btn|import-results-btn|doe-import-results-btn|tbo-import-results-btn)$/.test(target.id)) {
             event.preventDefault(); event.stopImmediatePropagation();
-            cedos.showNotice('Manual runs and measured-result imports are unavailable during an Auto campaign.', true);
+            cedos.showLockNotice('Manual runs and measured-result imports are unavailable during an Auto campaign.');
             return;
         }
         const manual = target.closest('.module-view');
         if (manual && !cedos.canEditSetup(manual.id.replace('-module', ''))) {
             event.preventDefault(); event.stopImmediatePropagation();
-            cedos.showNotice('This setup is locked while the Auto batch is active.', true);
+            cedos.showLockNotice('This setup is locked while the Auto batch is active.');
         } else if (target.closest('#data-section, #upload-section')
             && !(target.classList.contains('type-toggle') && cedos.canEditRoles())
             && !cedos.canEditDataset()) {
             event.preventDefault(); event.stopImmediatePropagation();
-            cedos.showNotice('The shared dataset is locked while the Auto campaign is active.', true);
+            cedos.showLockNotice('The shared dataset is locked while the Auto campaign is active.');
         }
     }, true);
     document.addEventListener('beforeinput', event => {
@@ -386,7 +395,7 @@ export function initCEDOS(renderModule) {
         if ((dataset && !cedos.canEditDataset())
             || (manual && manual.id !== 'auto-module' && !cedos.canEditSetup(manual.id.replace('-module', '')))) {
             event.preventDefault();
-            cedos.showNotice('Editing is locked while the Auto batch is active.', true);
+            cedos.showLockNotice('Editing is locked while the Auto batch is active.');
         }
     }, true);
     for (const type of ['input', 'change']) {

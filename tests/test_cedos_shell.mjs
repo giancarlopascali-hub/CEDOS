@@ -103,6 +103,29 @@ assert.equal(window.currentModule, 'auto');
 cedos.setAutoEnabled(false);
 assert.equal(window.currentModule, 'doe');
 
+// A blocked action should stay explained through review and clear as soon as manual runs resume.
+const notice = elements.get('cedos-notice');
+cedos.setAutoEnabled(true);
+for (const state of ['completed', 'cancelled', 'failed', 'exhausted', 'idle']) {
+    cedos.setCampaignState('awaiting_hardware');
+    assert.equal(cedos.setAutoEnabled(false), false);
+    cedos.setCampaignState('review_optimizer');
+    assert.equal(notice.classList.contains('hidden'), false);
+    assert.equal(notice.classList.contains('cedos-notice-error'), true);
+    cedos.setCampaignState(state);
+    assert.equal(cedos.autoEnabled, true);
+    assert.equal(notice.textContent, '');
+    assert.equal(notice.classList.contains('hidden'), true);
+    assert.equal(notice.classList.contains('cedos-notice-error'), false);
+}
+cedos.setCampaignState('optimizing');
+cedos.showLockNotice('Manual runs are locked.');
+cedos.showNotice('Separate warning', true);
+cedos.setCampaignState('idle');
+cedos.setAutoEnabled(false);
+assert.equal(notice.textContent, 'Separate warning');
+assert.equal(notice.classList.contains('hidden'), false);
+
 const dataBeforeRoleSwitch = JSON.stringify(window.currentData);
 const objectiveBeforeRoleSwitch = JSON.stringify(window.objectiveConfigs || {});
 const revisionBeforeRoleSwitch = cedos.configRevision;

@@ -73,7 +73,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Clear Data button listener
     safeAddListener('clear-data-btn', 'click', () => {
         if (!cedos.canEditDataset()) {
-            cedos.showNotice('The shared dataset is locked while a job or Auto campaign is active.', true);
+            cedos.showLockNotice('The shared dataset is locked while a job or Auto campaign is active.');
             return;
         }
         if (confirm('Are you sure you want to clear all loaded data and reset the module configurations? This cannot be undone.')) {
@@ -306,7 +306,7 @@ function initFileUpload() {
 async function handleFiles(files) {
     if (files.length === 0) return;
     if (!cedos.canEditDataset()) {
-        cedos.showNotice('The shared dataset is locked while a job or Auto campaign is active.', true);
+        cedos.showLockNotice('The shared dataset is locked while a job or Auto campaign is active.');
         return;
     }
     const revision = cedos.captureRevision();
@@ -448,7 +448,7 @@ window.detectPriorType = detectPriorType;
 
 window.toggleColumnRole = (colName) => {
     if (!cedos.canEditRoles()) {
-        cedos.showNotice('Column roles are locked while a batch is running. Review them in the active optimizer tab after DoE.', true);
+        cedos.showLockNotice('Column roles are locked while a batch is running. Review them in the active optimizer tab after DoE.');
         return;
     }
     const oldRole = columnRoleForModule(colName, window.currentModule);
@@ -813,7 +813,7 @@ function handleResultsImport(e, table, commitButton) {
     if (!file) return;
     e.target.value = '';
     if (!cedos.canEditDataset()) {
-        cedos.showNotice('Measured results cannot be imported while an Auto campaign is active.', true);
+        cedos.showLockNotice('Measured results cannot be imported while an Auto campaign is active.');
         return;
     }
     const revision = cedos.captureRevision();
