@@ -46,7 +46,7 @@ def proposal():
         "campaign_id": "release-check", "proposal_id": "batch-1", "optimizer": "bo",
         "dataset_rev": 1, "config_rev": 1, "columns": ["x", "y"], "objective_names": ["y"],
         "suggestions": [{"x": 2}, {"x": 5}], "features_only": [{"x": 2}, {"x": 5}],
-        "rows": [{"row_id": "row-1", "x": 2, "y": ""}, {"row_id": "row-2", "x": 5, "y": ""}],
+        "rows": [{"x": 2, "y": ""}, {"x": 5, "y": ""}],
     }
 
 
@@ -69,7 +69,7 @@ def check_exchange(exe, server, client, folder, key):
     assert sent.read_text(encoding="utf-8") == "y\n7.5\n3.1\n"
     reply = client.get("/auto/results", query_string={"campaign_id": "release-check", "proposal_id": "batch-1"},
                        headers=headers)
-    assert reply.status_code == 200 and reply.json == [{"y": "7.5"}, {"y": "3.1"}]
+    assert reply.status_code == 200 and reply.json["rows"] == [{"y": "7.5"}, {"y": "3.1"}]
 
 
 def check_connection_controls(server, folder, client):
@@ -127,12 +127,14 @@ def check_connection_controls(server, folder, client):
                 with peer, peer.makefile("rb") as stream:
                     batch = json.loads(stream.readline())
                 assert batch == {"features_only": [{"x": 2}, {"x": 5}]}
-                # The analyzer sends a CSV readout which is forwarded positionally.
+                # A mismatched feature is rejected before a corrected, ordered readout.
+                analyzer.sendto(b'x,y\n99,7.5\n5,3.1\n', readout_address)
+                wait_until(lambda: 'differs from the proposal' in form.activity.get('1.0', 'end'), 'feature check')
                 analyzer.sendto(b"y\n7.5\n3.1\n", readout_address)
                 query = dict(campaign_id="release-check", proposal_id="batch-1")
                 def received():
                     response = client.get("/auto/results", headers=headers, query_string=query)
-                    return response.status_code == 200 and response.json == [{"y": "7.5"}, {"y": "3.1"}]
+                    return response.status_code == 200 and response.json["rows"] == [{"y": "7.5"}, {"y": "3.1"}]
                 wait_until(received, "measurement from UDP readout")
                 form.connect_button.invoke()
                 wait_until(lambda: form.status.get() == "Disconnected", "close network connections")

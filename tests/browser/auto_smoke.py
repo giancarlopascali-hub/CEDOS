@@ -155,7 +155,7 @@ def hold_transfer_surface(page):
     page.wait_for_function('window.autoSmokeSurface.submitted === 1')
 
 
-def start_direct_optimizer(page, pending_surface=False):
+def start_direct_optimizer(page, pending_surface=False, iterations=1):
     page.locator('.module-btn[data-module="auto"]').click()
     page.locator('#check-imex-started').check()
     page.locator('#auto-select-bo').click()
@@ -168,7 +168,7 @@ def start_direct_optimizer(page, pending_surface=False):
     assert not page.locator('#upload-section').is_visible()
     assert page.locator('#check-bo-ready').is_checked()
     page.locator('#auto-stop-type').select_option('iterations')
-    page.locator('#auto-stop-value').fill('1')
+    page.locator('#auto-stop-value').fill(str(iterations))
     assert page.locator('#execute-autobo-btn').is_visible()
     page.locator('#execute-autobo-btn').click()
     if pending_surface:
@@ -194,7 +194,7 @@ def send_hardware_result(page, measured=42):
         with path.open(encoding='utf-8', newline='') as stream:
             exported = list(csv.DictReader(stream))
         assert list(exported[0]) == (['x', 'z'] if 'source' in proposal['columns'] else ['x'])
-        assert len(exported) == len(proposal['row_ids'])
+        assert len(exported) == len(proposal['rows'])
         analyzer = incoming / 'measured.csv'
         if isinstance(measured, str):
             analyzer.write_text(measured, encoding='utf-8')
@@ -202,7 +202,7 @@ def send_hardware_result(page, measured=42):
             analyzer.write_text('y\n' + f'{measured}\n' * len(exported), encoding='utf-8')
         assert bridge.poll_once()
         assert [p.name for p in incoming.iterdir()] == ['SENT_measured.csv']
-        return dict(proposal, rows=[proposal['proposed_rows'][key] for key in proposal['row_ids']])
+        return proposal
 
 
 def run_manual_csv(browser, module):
@@ -429,16 +429,56 @@ def run_blank_objective(browser, transfer=False):
     page.locator('#cedos-transbo-toggle').set_checked(transfer)
     configure_existing_data(page, transfer)
     start_direct_optimizer(page)
-    csv_body = 'x,z,y\n4,4,\n' if transfer else 'x,y\n4,\n'
+    csv_body = 'y\n""\n'
     send_hardware_result(page, measured=csv_body)
     page.wait_for_function("window.cedos.campaignState === 'completed'", timeout=20000)
     row = page.evaluate('window.currentData[window.currentData.length - 1]')
     assert row[-1] == '', row
+    assert page.evaluate('window.autoNoImprovementCount') == 0
+    assert 'blank measurements' in page.locator('#auto-activity-log').text_content()
     if transfer:
         assert row[2] == 'B', row
     assert not errors, errors
     page.close()
     return f"{'TransBO' if transfer else 'BO'} accepts blank objective cell and completes"
+
+
+def run_retry_after_blank(browser, transfer=False):
+    """An offline acknowledgement must not lose the row or launch another proposal early."""
+    page, errors = make_page(browser)
+    page.on('dialog', lambda dialog: dialog.accept())
+    page.locator('#cedos-auto-toggle').check()
+    page.locator('#cedos-transbo-toggle').set_checked(transfer)
+    configure_existing_data(page, transfer)
+    training = []
+    attempts = []
+
+    def watch_submit(req):
+        if req.url.endswith(('/bo_submit', '/transfer_optimize_submit')):
+            training.append(req.post_data_json['data'])
+
+    def acknowledge(route):
+        attempts.append(len(training))
+        if len(attempts) <= 3:
+            route.fulfill(status=503, json={'error': 'simulated temporary outage'})
+        else:
+            route.continue_()
+
+    page.on('request', watch_submit)
+    page.route('**/auto/results/*/ack', acknowledge)
+    start_direct_optimizer(page, iterations=2)
+    send_hardware_result(page, measured='y\n""\n')
+    page.wait_for_function("""window.autoCurrentIteration === 1 &&
+        window.cedos.campaignState === 'awaiting_hardware'""", timeout=35000)
+    assert attempts == [1, 1, 1, 1] and len(training) == 2, (attempts, len(training))
+    assert len(training[1]) == 4 and training[1][-1][-1] == ''
+    send_hardware_result(page, measured=0)
+    page.wait_for_function("window.cedos.campaignState === 'completed'", timeout=25000)
+    assert page.evaluate('window.currentData.slice(-2).map(row => row.at(-1))') == ['', 0]
+    assert page.evaluate("window.autoCurrentIteration") == 2
+    assert not errors, errors
+    page.close()
+    return f"{'TransBO' if transfer else 'BO'} blank batch retained, confirmation retried, second batch measured"
 
 
 def run_row_mismatch(browser, transfer=False):
@@ -474,6 +514,7 @@ if __name__ == '__main__':
             for transfer in (False, True):
                 print('PASS:', run_blank_objective(browser, transfer))
                 print('PASS:', run_row_mismatch(browser, transfer))
+                print('PASS:', run_retry_after_blank(browser, transfer))
             for result in [run_pairing(browser), run_direct(browser), run_direct(browser, True),
                            run_doe_handoff(browser), run_reload_recovery(browser)]:
                 print('PASS:', result)

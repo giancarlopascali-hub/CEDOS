@@ -2,14 +2,14 @@
 
 Baseline verification took place on 29 October 2026.
 
-The [CEDOS Space](https://huggingface.co/spaces/realgcp/CEDOS) syncs automatically from [GitHub](https://github.com/giancarlopascali-hub/CEDOS). CEDOS has a local launcher and a [Windows instrument companion](https://github.com/giancarlopascali-hub/CEDOS/releases/tag/imex-v2.1.0).
+The [CEDOS Space](https://huggingface.co/spaces/realgcp/CEDOS) syncs automatically from [GitHub](https://github.com/giancarlopascali-hub/CEDOS). CEDOS has a local launcher and a [Windows instrument companion](https://github.com/giancarlopascali-hub/CEDOS/releases/tag/imex-v2.3.0).
 
 ## Implemented
 
 - One CEDOS app in this project folder, based on the committed TransEDOS shell and the aligned EDOS numerical foundation. The original EDOS, TransEDOS and AutoEDOS apps were not edited.
 - DoE, BO and SA appear initially. The TransBO toggle replaces BO as the active optimizer; the Auto toggle reveals Auto. Turning TransBO off converts P columns to F with BO/SA feature settings; turning it back on restores untouched Prior roles and targets. The main dataset is shared with SA.
 - Setup CSV download/import for DoE, BO, TransBO Features & Objectives, and SA. The browser previews cross-module changes, protects Prior Targets, checks revision/campaign state and does not edit experimental rows on import.
-- Auto starts from DoE or the active BO/TransBO optimizer. IMEX exchanges selected features and ordered measurements, tracking batch and row identifiers internally. It waits for a new or updated analyzer CSV and checks the complete batch before merging.
+- Auto starts from DoE or the active BO/TransBO optimizer. IMEX exchanges selected features and ordered measurements, tracking the batch internally. It accepts blank cells, waits for one stable analyzer CSV, checks optional returned settings and preserves previous SENT_ files.
 - TransBO fits objectives on their measured rows and supports weighted improvement and hypervolume improvement for partially measured history. Diagnostics distinguish model-ranked suggestions, initial exploration and fallback sampling.
 - The Quick Guide covers the CEDOS TransBO toggle and workflow. Auto-only navigation and guide controls are visible only when Auto is enabled.
 - BO and TransBO show EI/LCB acquisition. BO contour and 3D surface plots clear their completed progress wheel and keep their controls visible.

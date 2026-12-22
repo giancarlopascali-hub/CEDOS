@@ -1,58 +1,50 @@
-"""Parse analyzer CSV/JSON batches positionally to match original AutoEDOS-IMEX."""
+"""Read analyzer CSV or JSON without adding identifiers to the instruments' data."""
 
 import csv
 import io
 import json
 
-
-def _normalize_row(row, objectives):
-    """Map '<objective> (Result)' aliases to '<objective>' without rejecting blanks."""
-    if not isinstance(row, dict):
-        return {}
-    normalized = {}
-    for key, value in row.items():
-        if key is None:
-            continue
-        k = str(key).strip()
-        v = "" if value is None else (value if isinstance(value, (int, float, bool)) else str(value).strip())
-        normalized[k] = v
-    for name in objectives or []:
-        alias = f"{name} (Result)"
-        if name not in normalized and alias in normalized:
-            normalized[name] = normalized[alias]
-    return normalized
+from src.auto_measurements import objective_headers, ordered_measurements
 
 
 def csv_results(text, batch, label="Readout"):
-    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff"), newline=""))
-    if not reader.fieldnames:
-        return []
-    objectives = (batch or {}).get("objective_names", [])
-    rows = []
-    for row in reader:
-        if not row or not any(str(v or "").strip() for k, v in row.items() if k is not None):
-            continue
-        rows.append(_normalize_row(row, objectives))
-    return rows
+    reader = csv.reader(io.StringIO(text.lstrip("\ufeff"), newline=""), strict=True)
+    try:
+        headers = [s.strip() for s in next(reader, [])]
+        objective_headers(headers, batch["objective_names"], label)
+        rows = []
+        for values in reader:
+            # A final line terminator adds no row. Explicit placeholders (including
+            # a quoted empty string for one objective) keep their positions.
+            if len(values) > len(headers):
+                raise ValueError(f"{label}: too many fields on line {reader.line_num}.")
+            values += [""] * (len(headers) - len(values))
+            rows.append(dict(zip(headers, values)))
+    except csv.Error as exc:
+        raise ValueError(f"{label}: incomplete or malformed CSV on line {reader.line_num}.") from exc
+    return ordered_measurements(rows, batch, label)
+
+
+def _unique_fields(pairs):
+    row = {}
+    for name, value in pairs:
+        name = name.strip()
+        if name in row:
+            raise ValueError(f"Readout: duplicate field '{name}'.")
+        row[name] = value
+    return row
 
 
 def instrument_results(frame, batch):
-    text = frame.decode("utf-8-sig").strip()
-    if not text:
-        return []
-    if not text.startswith(("[", "{")):
-        return csv_results(text, batch, "Readout")
-    data = json.loads(text)
+    text = frame.decode("utf-8-sig")
+    if not text.lstrip().startswith(("[", "{")):
+        return csv_results(text, batch)
+    data = json.loads(text, object_pairs_hook=_unique_fields)
     if isinstance(data, dict) and isinstance(data.get("rows"), list):
+        for key in ("campaign_id", "proposal_id"):
+            if key in data and data[key] != batch[key]:
+                raise ValueError("The readout belongs to a different batch.")
         data = data["rows"]
     if isinstance(data, dict):
         data = [data]
-    objectives = (batch or {}).get("objective_names", [])
-    return [_normalize_row(row, objectives) for row in data] if isinstance(data, list) else []
-
-
-def ordered_results(records, batch, label="Readout"):
-    if not isinstance(records, list):
-        return []
-    objectives = (batch or {}).get("objective_names", [])
-    return [_normalize_row(row, objectives) for row in records if isinstance(row, dict)]
+    return ordered_measurements(data, batch)

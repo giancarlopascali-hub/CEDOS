@@ -39,6 +39,34 @@ test('stopping a pending proposal removes its rows without touching historical b
     assert.equal(kept[0], oldBlank);
 });
 
+test('batch identity, supplied features, Prior settings and objective columns are checked before merging', () => {
+    const columns = ['x', 'source', 'y'];
+    const rows = buildProposalRows(columns, ['x'], [{ x: 2 }, { x: 5 }], { source: 'A' });
+    const data = rows.map(row => row.datasetRow);
+    const pending = { campaign_id: 'a', proposal_id: 'b', rows };
+    assert.deepEqual(rows[0].proposalRow, { x: 2, source: 'A', y: '' });
+    const merge = (second, batch = 'b') => mergeProposalResults({
+        campaign_id: 'a', proposal_id: batch, rows: [{ y: '1' }, second]
+    }, pending, data, columns, ['y'], { source: 'A' });
+    assert.throws(() => merge({ y: 3 }, 'old'), /different batch/);
+    assert.throws(() => merge({ y: 3, source: 'B' }), /source/);
+    assert.throws(() => merge({ y: 3, x: 2 }), /differs/);
+    assert.throws(() => merge({ wrong: 3 }), /Missing objective/);
+    assert.throws(() => merge({ y: 'NaN' }), /Invalid measurement/);
+    assert.deepEqual(data, [[2, 'A', ''], [5, 'A', '']]);
+    merge({ y: '0', x: '5.0' });
+    assert.deepEqual(data, [[2, 'A', 1], [5, 'A', 0]]);
+});
+
+test('an unscorable batch advances iterations without penalizing improvement', () => {
+    const campaign = { stopCondition: { type: 'improvement', value: 2 },
+        bestScore: 1, completedIterations: 0, noImprovementCount: 1 };
+    assert.equal(evaluateMeasuredStop(campaign, 1, Date.now(), false), false);
+    assert.equal(campaign.completedIterations, 1);
+    assert.equal(campaign.noImprovementCount, 1);
+    assert.equal(evaluateMeasuredStop(campaign, 1), true);
+});
+
 test('stop scoring uses measured outcomes and a fixed reference', () => {
     const columns = ['yield'];
     const objectives = [{ name: 'yield', type: 'minimize', importance: 100 }];

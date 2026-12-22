@@ -139,6 +139,26 @@ test('Auto TransBO keeps separate measurements for each selected objective', () 
     assert.deepEqual(payload.data, win.currentData);
     assert.equal(payload.tweaks.multi_objective_method, 'scalarized-qLogEI');
     assert.equal(payload.tweaks.acq_type, 'EI');
+    assert.deepEqual(buildAutoBOPayload(win, browser).payload.data, win.currentData);
+    win.columnRoles.source = 'ignored';
+    assert.deepEqual(buildAutoTBOPayload(win, browser).payload.data, win.currentData);
     win.currentData[1][3] = '';
+    assert.throws(() => buildAutoBOPayload(win, browser), /No measured rows are available for objective b/);
     assert.throws(() => buildAutoTBOPayload(win, browser), /No measured rows are available for objective b/);
+});
+
+test('Only TransBO with a Prior Target can explore from an entirely blank history', () => {
+    const win = {
+        currentColumns: ['x', 'source', 'y'],
+        currentData: [[0, 'A', ''], [1, 'A', null]],
+        columnRoles: { x: 'feature', source: 'prior', y: 'objective' },
+        boFeatureConfigs: { x: { type: 'continuous', range: '0,1', included: true } },
+        objectiveConfigs: { y: { type: 'maximize', included: true } },
+        priorConfigs: { source: { col_type: 'categorical', target_value: 'A' } }
+    };
+    const browser = doc({}, {});
+    assert.deepEqual(buildAutoTBOPayload(win, browser).payload.data, [[0, 'A', ''], [1, 'A', null]]);
+    win.columnRoles.source = 'ignored';
+    assert.throws(() => buildAutoTBOPayload(win, browser), /No measured rows are available/);
+    assert.throws(() => buildAutoBOPayload(win, browser), /No measured rows are available/);
 });

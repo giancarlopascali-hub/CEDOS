@@ -17,10 +17,35 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-if __package__:
-    from .measurements import csv_results, instrument_results
-else:
-    from measurements import csv_results, instrument_results
+if not __package__ and not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from imex.measurements import csv_results, instrument_results
+
+FILE_SETTLE_SECONDS = 1.0
+
+
+def _read_closed_file(path):
+    """On Windows, do not open a CSV while another process holds it for writing."""
+    if os.name != "nt":
+        return path.read_bytes()
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    open_file.restype = wintypes.HANDLE
+    handle = open_file(str(path), 0x80000000, 1, None, 3, 0, None)  # read, share read, open existing
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        return stream.read()
 
 
 def connection_parts(server):
@@ -135,9 +160,15 @@ class FolderBridge:
                     return True
             elif state["status"] == "dispatched":
                 self._resume(state)
-            elif state["status"] == "results_ready":
-                # Keep syncing any additional non-SENT_ CSVs just like original AutoEDOS-IMEX.
-                pass
+            elif state["status"] in ("results_ready", "merged"):
+                # Only retry the exact upload if its response was lost. Never
+                # consume another CSV after a batch has already been accepted.
+                stem = _stem(state["campaign_id"], state["proposal_id"])
+                if not (self.journal_dir / f"{stem}.pending").exists():
+                    self.active = None
+                    self._last_error = None
+                    return True
+                self._resume(state)
             else:
                 self.active = None
                 self._last_error = None
@@ -175,31 +206,29 @@ class FolderBridge:
             raise RuntimeError(f"CEDOS did not acknowledge proposal {proposal_id}: HTTP {status}, {body}")
         self.log(f"Proposal sent: {proposal_id}" if self.sender else
                  f"Proposal ready: {self.proposals_dir / ('Proposal_' + stem + '.csv')}")
-        self.log(f"Waiting for {len(proposal['row_ids'])} result rows in proposal order. "
+        self.log(f"Waiting for measurements in proposal order. Experiments: {len(proposal['rows'])}. "
                  f"Objectives: {', '.join(proposal['objective_names'])}.")
         return True
 
     def _stage_proposal(self, proposal, stem):
-        ids = proposal["row_ids"]
         features = proposal["features_only"]
-        if len(ids) != len(features) or not features:
+        if len(proposal["rows"]) != len(features) or not features:
             raise ValueError("Proposal and feature row counts differ.")
         names = [name for name in proposal["columns"] if name in features[0]
-                 and name not in proposal["objective_names"] and name != "row_id"]
+                 and name not in proposal["objective_names"]]
         if not names:
             raise ValueError("Proposal contains no feature columns.")
         rows = []
-        for key, row in zip(ids, features):
-            if row.get("row_id", key) != key or row.keys() - {"row_id"} != set(names):
+        for row in features:
+            if row.keys() != set(names):
                 raise ValueError("The proposed feature rows do not match the batch.")
             rows.append({name: row[name] for name in names})
 
         # Only IMEX and CEDOS need the identifiers. Keep the full mapping outside
         # the directories watched by the hardware and the analyzer.
         manifest = {key: proposal[key] for key in ("campaign_id", "proposal_id", "optimizer",
-                    "dataset_rev", "config_rev", "columns", "objective_names", "row_ids")}
+                    "dataset_rev", "config_rev", "columns", "objective_names", "rows")}
         manifest["feature_names"] = names
-        manifest["proposed_rows"] = {row["row_id"]: row for row in proposal["rows"]}
         path = self.journal_dir / f"Proposal_{stem}.json"
         if not path.exists() or not (self.journal_dir / f"{stem}.sent").exists():
             _write_once(path, json.dumps(manifest, sort_keys=True) + "\n")
@@ -228,7 +257,7 @@ class FolderBridge:
             return {}
         files = {}
         for path in self.results_dir.iterdir():
-            if path.suffix.lower() != ".csv" or path.name.startswith(("~$", ".")):
+            if path.suffix.lower() != ".csv" or path.name.casefold().startswith(("sent_", "~$", ".")):
                 continue
             if path.parent == self.proposals_dir and path.name.startswith("Proposal_"):
                 continue
@@ -287,10 +316,8 @@ class FolderBridge:
         batch = json.loads(path.read_text(encoding="utf-8"))
         if any(batch[key] != state[key] for key in ("campaign_id", "proposal_id")):
             raise ValueError("The saved proposal does not match the active CEDOS batch.")
-        if "feature_names" not in batch:
-            # Existing 2.0 batches can still receive an objective-only file.
-            batch["feature_names"] = []
-            batch.setdefault("proposed_rows", {key: {} for key in batch["row_ids"]})
+        if "rows" not in batch:
+            raise ValueError("This batch was created by an older IMEX. Check the equipment before starting a new batch.")
         saved = receipt.read_text(encoding="utf-8")
         snapshot = json.loads(saved) if saved.startswith("{") else {}
         if snapshot.get("folder") == str(self.results_dir):
@@ -304,56 +331,92 @@ class FolderBridge:
     def stage_incoming_result(self, frame):
         if self.active is None:
             raise ValueError("No dispatched batch is waiting for measurements.")
-        rows = instrument_results(frame, self.active)
-        # Buffer a validated device message privately for delivery across outages.
+        self._stage_result(instrument_results(frame, self.active))
+
+    def _stage_result(self, rows, source=None):
         pending = self.journal_dir / f"{self.active['stem']}.pending"
-        _write_once(pending, json.dumps(rows, sort_keys=True) + "\n")
+        record = {"rows": rows, "source": source}
+        _write_once(pending, json.dumps(record, sort_keys=True, allow_nan=False) + "\n")
 
     def _folder_results(self):
-        if self.results_dir is None or not self.results_dir.exists():
-            return []
-        found = []
-        for path in sorted(self.results_dir.iterdir(), key=lambda p: p.name):
-            if path.suffix.lower() != ".csv" or not path.is_file():
-                continue
-            if path.name.startswith(("SENT_", "~$", ".")):
-                continue
-            if path.parent == self.proposals_dir and path.name.startswith("Proposal_"):
-                continue
+        current = self._files()
+        new = [name for name, signature in current.items() if self.before.get(name) != signature]
+        if not new:
+            return
+        if len(new) != 1:
+            raise ValueError("Multiple new result CSVs. Leave only the correct one here: " + ", ".join(sorted(new)))
+        name = new[0]
+        path = self.results_dir / name
+        try:
+            raw = _read_closed_file(path)
+            time.sleep(FILE_SETTLE_SECONDS)
+            if self._files() != current or _read_closed_file(path) != raw:
+                return
+            rows = csv_results(raw.decode("utf-8-sig"), self.active, name)
+            # A short file might be between writes. Allow a second quiet period
+            # before sending a genuine length mismatch for CEDOS to report.
+            if len(rows) != len(self.active["rows"]):
+                time.sleep(FILE_SETTLE_SECONDS)
+                if self._files() != current or _read_closed_file(path) != raw:
+                    return
+        except OSError as exc:
+            raise ValueError(f"Waiting for {name} to finish writing or close.") from exc
+        if self._files() != current:
+            return
+        self._stage_result(rows, {"name": name, "signature": current[name],
+                                  "folder": str(self.results_dir), "digest": hashlib.sha256(raw).hexdigest()})
+
+    def _archive_result(self, source):
+        name = source["name"]
+        if self.results_dir is None or source["folder"] != str(self.results_dir):
+            self.log(f"Results accepted. Folder changed, so {name} was not renamed.")
+            return
+        path = self.results_dir / name
+        if (self._files().get(name) != source["signature"]
+                or hashlib.sha256(_read_closed_file(path)).hexdigest() != source["digest"]):
+            self.log(f"Results accepted. {name} changed during delivery and was left untouched.")
+            return
+        # Never replace a previous run, even when the analyzer reuses a filename.
+        number = 1
+        while True:
+            prefix = "SENT_" if number == 1 else f"SENT_{number}_"
+            target = path.with_name(prefix + name)
             try:
-                text = path.read_text(encoding="utf-8-sig")
-                rows = csv_results(text, self.active, path.name)
-            except (ValueError, OSError) as exc:
-                self.log(f"Result read error ({path.name}): {exc}")
-                continue
-            found.append((path, rows))
-        return found
+                if os.name == "nt":
+                    path.rename(target)  # Windows refuses an existing destination.
+                else:
+                    os.link(path, target)
+                    path.unlink()
+                self.log(f"Archived measurements as {target.name}.")
+                return
+            except FileExistsError:
+                number += 1
 
     def process_results(self):
         batch = self.active
-        pending = self.journal_dir / f"{batch['stem']}.pending" if batch else None
-        if pending and pending.exists():
-            rows = json.loads(pending.read_text(encoding="utf-8"))
-            status, body = self._request("POST", "/auto/results", rows)
-            if status != 200:
-                raise RuntimeError(f"CEDOS rejected device results: HTTP {status}, {body}")
-            self.active = None
-            pending.unlink(missing_ok=True)
-            self.log(f"Result Sync: device ({len(rows)} rows)")
-            return True
-        if self.results_dir is None:
+        if not batch:
             return False
-        synced = False
-        for path, rows in self._folder_results():
-            status, body = self._request("POST", "/auto/results", rows)
-            if status == 200:
-                target = path.with_name("SENT_" + path.name)
-                os.replace(path, target)
-                self.log(f"Result Sync: {path.name}")
-                synced = True
-            else:
-                raise RuntimeError(f"CEDOS rejected {path.name}: HTTP {status}, {body}")
-        return synced
+        pending = self.journal_dir / f"{batch['stem']}.pending"
+        if not pending.exists() and self.results_dir is not None:
+            self._folder_results()
+        if not pending.exists():
+            return False
+        record = json.loads(pending.read_text(encoding="utf-8"))
+        rows, source = record["rows"], record["source"]
+        payload = {"campaign_id": batch["campaign_id"], "proposal_id": batch["proposal_id"],
+                   "rows": rows}
+        status, body = self._request("POST", "/auto/results", payload)
+        if status != 200 or not isinstance(body, dict) or body.get("status") != "success":
+            raise RuntimeError(f"CEDOS rejected measurements: HTTP {status}, {body}")
+        if source:
+            try:
+                self._archive_result(source)
+            except OSError as exc:
+                self.log(f"Accepted by CEDOS, but could not archive {source['name']}: {exc}")
+        pending.unlink(missing_ok=True)
+        self.active = None
+        self.log(f"Result Sync: {source['name'] if source else 'device'} ({len(rows)} experiments)")
+        return True
 
 
 def desktop_exchange_folder():

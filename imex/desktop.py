@@ -58,7 +58,8 @@ class DirectionPanel(ttk.Frame):
         browse.grid(row=0, column=2, padx=(6, 0))
         self.controls.append(browse)
         tip = ("IMEX writes one CSV with the selected feature columns." if output else
-               "Save a new CSV with one row per experiment in proposal order. Use the objective names as headers.")
+               "Save one new CSV in proposal order. Use the objective names as headers. Blank cells are allowed. "
+               "After delivery, files get a SENT_ prefix.")
         ttk.Label(self.frames["folder"], text=tip, wraplength=545).grid(
             row=1, column=0, columnspan=3, sticky="w", pady=(5, 0))
         ports = field("serial", 0, "COM send port" if output else "COM receive port", "com", "COM100" if output else "COM101", ())
@@ -129,7 +130,7 @@ class ExchangeWindow:
         self.server = tk.StringVar(root, "https://realgcp-cedos.hf.space")
         self.status = tk.StringVar(root, "Disconnected")
 
-        tk.Label(root, text="CEDOS-IMEX", bg="#9d174d", fg="white", font=("Segoe UI", 18, "bold"), pady=8).pack(fill="x")
+        tk.Label(root, text="CEDOS-IMEX 2.3.0", bg="#9d174d", fg="white", font=("Segoe UI", 18, "bold"), pady=8).pack(fill="x")
         frame = ttk.Frame(root, padding=(16, 8))
         frame.pack(fill="both", expand=True)
         link = ttk.LabelFrame(frame, text="CEDOS connection", padding=8)

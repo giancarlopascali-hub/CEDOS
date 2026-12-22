@@ -313,19 +313,25 @@ async function dispatchProposal(current, suggestions, spec) {
 }
 
 async function acknowledgeResults(current, pending) {
-    let failure;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const deadline = Date.now() + CONNECTION_GRACE_MS;
+    let delay = 1000;
+    while (campaign === current && current.active && current.pending === pending) {
         try {
-            await postJson(`/auto/results/${encodeURIComponent(pending.proposal_id)}/ack`, {
+            const reply = await postJson(`/auto/results/${encodeURIComponent(pending.proposal_id)}/ack`, {
                 campaign_id: current.id
             });
+            if (reply.status !== 'merged' || reply.campaign_id !== current.id
+                || reply.proposal_id !== pending.proposal_id) throw new Error('Unexpected batch confirmation.');
             return;
         } catch (error) {
-            failure = error;
-            if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+            if (error.status === 409 || Date.now() >= deadline) {
+                throw new Error(`Measurements are saved. Auto stopped because CEDOS could not confirm this batch. ${error.message}`);
+            }
+            if (delay === 1000) log('Measurements saved. Waiting for CEDOS to confirm this batch before continuing…', 'warning');
+            await new Promise(resolve => setTimeout(resolve, delay));
+            delay = Math.min(15000, delay * 2);
         }
     }
-    throw new Error(`Measured rows were saved, but the bridge did not confirm their acknowledgement: ${failure.message}`);
 }
 
 async function pollForResults(current, pending) {
@@ -353,22 +359,32 @@ async function pollForResults(current, pending) {
                     || JSON.stringify(window.currentColumns) !== JSON.stringify(pending.columns)) {
                     throw new Error('The dataset or setup changed while hardware was running. Results were not merged.');
                 }
+                if (result?.campaign_id !== current.id || result?.proposal_id !== pending.proposal_id) {
+                    throw new Error('Received measurements for a different batch.');
+                }
                 setState('merging');
                 const count = mergeProposalResults(result, pending, window.currentData,
                     window.currentColumns, pending.objectiveNames, pending.priorDefaults);
                 pending.merged = true;
                 window.cedos?.notifyDatasetMutation('Auto merged measured results');
                 showDataset();
-                await acknowledgeResults(current, pending).catch(err => {
-                    log(`Results acknowledgement warning: ${err.message}`, 'warning');
-                });
+                await acknowledgeResults(current, pending);
                 if (campaign !== current || !current.active) return;
                 current.pending = null;
-                log(`Added measurements for ${count} experiment(s).`, 'success');
+                const complete = result.rows.filter(row => pending.objectiveNames.every(name => row[name] !== '')).length;
+                if (complete < count) {
+                    const anyData = result.rows.some(row => pending.objectiveNames.some(name => row[name] !== ''));
+                    const message = anyData ? `Kept blank cells in ${count - complete} of ${count} experiments.`
+                        : `All ${count} experiments returned blank measurements. Check the analyzer.`;
+                    log(message + (!complete && pending.optimizer !== 'doe'
+                        ? ' This batch counts toward iterations but does not increase the no-improvement count.' : ''), 'warning');
+                } else {
+                    log(`Added measurements for ${count} experiment(s).`, 'success');
+                }
                 if (pending.optimizer === 'doe') {
                     enterOptimizerReview(current);
                 } else {
-                    await afterMeasuredOptimizerBatch(current);
+                    await afterMeasuredOptimizerBatch(current, complete > 0);
                 }
                 return;
             }
@@ -412,11 +428,11 @@ function enterOptimizerReview(current) {
     openSetupModule(current.optimizer);
 }
 
-async function afterMeasuredOptimizerBatch(current) {
+async function afterMeasuredOptimizerBatch(current, scorable) {
     const scored = bestMeasuredScore(window.currentData, window.currentColumns,
         current.objectives, current.scoreReference);
     current.scoreDisplay = scored;
-    const stop = evaluateMeasuredStop(current, scored.score);
+    const stop = evaluateMeasuredStop(current, scored.score, Date.now(), scorable);
     window.autoCurrentIteration = current.completedIterations;
     window.autoBestScore = current.bestScore;
     window.autoNoImprovementCount = current.noImprovementCount;
@@ -475,6 +491,9 @@ async function runOptimizer(current) {
         }
         if (result.transfer?.proposal_warning) {
             log(result.transfer.proposal_warning, 'warning');
+        }
+        if (result.transfer?.algorithm_used === 'cold_start_sobol') {
+            log('TransBO proposed exploratory runs because too few measured experiments matched the Prior Targets.', 'warning');
         }
         if (result.transfer?.algorithm_used === 'standard_bo') {
             log('TransBO used its standard BO fallback because no Prior Target was selected.', 'warning');

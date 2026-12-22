@@ -15,7 +15,7 @@ function selectedColumns(win, role, configs) {
     );
 }
 
-function requireTrainingRows(win, featureNames, objectiveNames, allowPartialObjectives = false) {
+function requireTrainingRows(win, featureNames, objectiveNames, allowColdStart = false) {
     if (!Array.isArray(win.currentData) || !win.currentData.length) {
         throw new Error('Load measured experimental data before starting Auto optimization.');
     }
@@ -27,15 +27,16 @@ function requireTrainingRows(win, featureNames, objectiveNames, allowPartialObje
     const present = value => value != null && String(value).trim() !== '';
     const featureIndices = featureNames.map(name => columns.indexOf(name));
     const objectiveIndices = objectiveNames.map(name => columns.indexOf(name));
+    // With Prior Targets, TransBO can generate exploratory runs from an
+    // entirely unmeasured history. Pass the original rows through unchanged.
+    if (allowColdStart && win.currentData.every(row =>
+        objectiveIndices.every(index => !present(row[index])))) return;
     const rows = win.currentData.filter(row => featureIndices.every(index => present(row[index])));
-    if (allowPartialObjectives) {
-        for (const [i, index] of objectiveIndices.entries()) {
-            if (!rows.some(row => present(row[index]) && Number.isFinite(Number(row[index])))) {
-                throw new Error(`No measured rows are available for objective ${objectiveNames[i]}.`);
-            }
+    // The optimizer can train each objective from different experiments.
+    for (const [i, index] of objectiveIndices.entries()) {
+        if (!rows.some(row => present(row[index]) && Number.isFinite(Number(row[index])))) {
+            throw new Error(`No measured rows are available for objective ${objectiveNames[i]}. The dataset is preserved. Add a measurement before restarting.`);
         }
-    } else if (!rows.some(row => objectiveIndices.every(index => present(row[index])))) {
-        throw new Error('No complete measured rows are available for the selected optimizer.');
     }
 }
 
@@ -155,7 +156,7 @@ export function buildAutoTBOPayload(win = window, doc = document) {
     const priorNames = (win.currentColumns || []).filter(name => win.columnRoles?.[name] === 'prior');
     if (!featureNames.length) throw new Error('Include at least one feature in the active optimizer setup.');
     if (!objectiveNames.length) throw new Error('Include at least one objective in the active optimizer setup.');
-    requireTrainingRows(win, featureNames, objectiveNames, priorNames.length > 0 && objectiveNames.length > 1);
+    requireTrainingRows(win, featureNames, objectiveNames, priorNames.length > 0);
 
     const numerical = collectNumerical(doc, '#tbo-numerical-constraints-list tr');
     const disallowed = collectDisallowed(doc, '#tbo-disallowed-constraints-list tr');

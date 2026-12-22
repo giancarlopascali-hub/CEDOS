@@ -122,14 +122,14 @@
                             <h3><label for="check-imex-started">1. Is CEDOS-IMEX connected?</label></h3>
                         </div>
                         <div class="step-body">
-                            <p>Open <a href="{{ imex_download_url }}">CEDOS-IMEX for Windows (64-bit)</a>. Paste this connection URL into IMEX to use this CEDOS session.</p>
+                            <p>Open <a href="{{ imex_download_url }}">CEDOS-IMEX 2.3.0 for Windows (64-bit)</a>. Paste this connection URL into IMEX to use this CEDOS session.</p>
                             <div class="imex-url-controls">
                                 <input id="auto-server-url-display" aria-label="IMEX connection URL" readonly>
                                 <button type="button" id="auto-copy-url" class="btn secondary small">Copy IMEX URL</button>
                                 <span id="auto-copy-status" role="status"></span>
                             </div>
                             <p>Choose the proposal output in <b>Hardware Control</b> and the results input in <b>Analytics Readout</b>. Click <b>Start bridge service</b>. When IMEX shows <b>Connected</b>, tick the box above.</p>
-                            <p>IMEX sends the selected features. Return one row per experiment in proposal order, with the objective names as column headers. In folder mode, save a new or updated CSV after each proposal.</p>
+                            <p>IMEX sends the selected features. Return one row per experiment in proposal order, with the objective names as headers. Leave missing measurements blank. In folder mode, finish writing one CSV after each proposal. IMEX adds <code>SENT_</code> after delivery.</p>
                         </div>
                     </div>
 

@@ -29,10 +29,11 @@
     <h2>1. Connect CEDOS-IMEX</h2>
     <ol>
         <li>In CEDOS, enable <b>Show Auto</b> and open the <b>Auto</b> tab at the far left.</li>
-        <li>Download and open <a href="{{ imex_download_url }}">CEDOS-IMEX for Windows (64-bit)</a> on the instrument computer. In your current CEDOS tab, choose <b>Copy IMEX URL</b> in Step 1 and paste it into the <b>CEDOS URL</b> field in IMEX. On the Space this URL identifies your private exchange, so share it only with participants in this campaign. Local CEDOS also accepts its local server address.</li>
+        <li>Download and open <a href="{{ imex_download_url }}">CEDOS-IMEX 2.3.0 for Windows (64-bit)</a> on the instrument computer. In your current CEDOS tab, choose <b>Copy IMEX URL</b> in Step 1 and paste it into the <b>CEDOS URL</b> field in IMEX. On the Space this URL identifies your private exchange, so share it only with participants in this campaign. Local CEDOS also accepts its local server address.</li>
         <li>In <b>Hardware Control</b>, select how proposals reach the instrument. In <b>Analytics Readout</b>, select how measurements come back. The diagram shows both choices. Each tab defaults to <b>Local Folder</b>.</li>
         <li>Click <b>Start bridge service</b>. When IMEX shows <b>Connected</b>, tick the Step 1 box in your CEDOS tab.</li>
     </ol>
+    <p><b>Upgrading from 2.1 or 2.2?</b> Finish any active campaign, replace the old companion, refresh CEDOS and copy the URL from Auto again. Check for version 2.3.0 at the top of the IMEX window. Use a separate results folder for each active connection.</p>
     <p>If you start with IMEX and have no dataset open yet, keep the default Space address, start the service, then choose <b>Open CEDOS</b>. This opens the matching Auto session. Use the Step 1 URL from your existing tab whenever you already have data or a setup there.</p>
 
     <h3>Choose each direction independently</h3>
@@ -53,21 +54,34 @@
     <h2>3. Return a measured batch</h2>
     <ol>
         <li>IMEX sends the adjustable features in the same order as <b>Export Features CSV</b>. With folder output, your instrument picks up <code>Proposal_...csv</code>. For TransBO, run the batch under the fixed Prior Targets shown in the optimizer. CEDOS records those targets in the dataset.</li>
-        <li>Run the experiments in proposal order. Have the analyzer return one row per experiment with a column for each included objective. Use the objective names as headers. A header such as <code>Yield (Result)</code> also works. IMEX matches the first measurement to the first proposal row, the second to the second, and so on.</li>
-        <li>For folder input, save the complete batch as a new or updated CSV in the results folder after IMEX sends the proposal. You may reuse the same filename. IMEX waits for the analyzer, ignores earlier files and leaves your files in place.</li>
-        <li>CEDOS matches the measurements to the proposed rows and updates the shared dataset. After an optimizer batch, it checks the stopping condition. If the campaign continues, the next fit uses the updated dataset and the selected optimizer settings.</li>
+        <li>Run the experiments in proposal order. Return one row per experiment and a header for each included objective. Use the original names or headers such as <code>Yield (Result)</code>. No row IDs or extra feature columns are required. Column order can differ.</li>
+        <li>For folder input, save one new or updated CSV after IMEX sends the proposal. Complete the file before moving it into Results. If your analyzer writes in stages, use a temporary extension such as <code>.part</code> and rename it to <code>.csv</code> when finished. A long pause between separate writes can look like a finished file.</li>
+        <li>IMEX waits for a stable file. Earlier unchanged files and names beginning with <code>SENT_</code> are ignored. After CEDOS receives the batch, IMEX renames the file <code>SENT_</code> followed by its original name. Reusing <code>run.csv</code> produces <code>SENT_run.csv</code>, <code>SENT_2_run.csv</code> and so on. Keep the archived files until you have checked your dataset.</li>
+        <li>CEDOS assigns the first row to the first proposal, the second to the second, and so on. It checks any feature or fixed Prior columns you include. If you supply only objectives, CEDOS cannot detect reordered runs. Confirm the physical run order before sending.</li>
     </ol>
-    <p>For example, for two proposed experiments with objectives Yield and Purity, the complete analyzer file can be as simple as this.</p>
+    <h3>Missing measurements</h3>
+    <p>Leave unavailable measurements blank. Keep the experiment in its original position. For four proposed runs, the following file records a zero, a missing Purity, a completely unmeasured run, and a complete final run.</p>
     <pre>Yield,Purity
-72.5,97.1
-84.0,96.3</pre>
-    <p>IMEX checks the row count, column names and measured values before sending the batch. If a row or value is missing, the activity log explains what to correct. Save the corrected file again. To check the order as well, include all the exported feature columns with their original values. With objectives alone, a change in row order cannot be detected.</p>
-    <p>In manual DoE, BO and TransBO, use <b>Import Results CSV</b> below the proposal table to load the same file. Confirm row order when prompted. BO and TransBO add the measured rows to the main dataset. In DoE, review the table and choose <b>Add all to Main Dataset</b>.</p>
+0,97.1
+84.0,
+,
+76.2,99.0</pre>
+    <p>For a single objective, put <code>""</code> on its own line for a missing experiment. For two objectives use <code>,</code>. A zero is a measured value. Use numeric values or blanks, without text such as <code>N/D</code>.</p>
+    <p>Auto keeps every row, even if the whole batch is blank, and logs a warning. The next optimization uses the full dataset. Each objective can use measurements from different experiments. Only complete experiments contribute to a combined score. An optimizer batch with no complete experiment counts toward the iteration limit and leaves the no-improvement count unchanged. If your analyzer may repeatedly return blanks, use an iteration or time limit. A target or no-improvement condition alone may never stop the campaign.</p>
+    <p>After DoE, review the data and optimizer setup. BO needs at least one usable measurement for each selected objective somewhere in the dataset. This also applies to TransBO without Prior Targets. If the entire history is blank, TransBO with Prior Targets can still propose exploratory runs. If a measurement is required, your rows stay in the table while you correct the data.</p>
+    <h3>What to do if a batch needs attention</h3>
+    <ul>
+        <li><b>Multiple new CSVs.</b> Move the unrelated files out of Results. IMEX waits until only the correct file remains.</li>
+        <li><b>No rows, duplicate or missing headers, invalid numbers, or inconsistent settings.</b> Read the IMEX activity message. Correct and resave the file or resend the device message. IMEX keeps waiting.</li>
+        <li><b>Too few or too many experiments.</b> CEDOS reports the received and expected counts, stops Auto and removes the empty pending rows. A <code>SENT_</code> prefix means the file reached CEDOS. Check the activity log before restarting and reconcile any physical runs already completed.</li>
+        <li><b>Interrupted connection.</b> Leave the CEDOS tab open. IMEX retries the same delivery and CEDOS waits for confirmation before dispatching another batch. A repeated delivery cannot replace the first accepted measurements.</li>
+    </ul>
+    <p>Manual <b>Import Results CSV</b> in DoE, BO and TransBO still requires complete numeric measurements for included objectives. The blank-cell rules above apply to Auto.</p>
 
     <h3>Messages for Serial, Network and USB</h3>
     <p>For direct connections, IMEX sends the ordered feature values as a UTF-8 JSON message. For example, a two-run proposal could look like this.</p>
     <pre>{"features_only":[{"Temperature":25},{"Temperature":35}]}</pre>
-    <p>The analyzer can send the CSV above or a JSON list of measured rows in the same order. IMEX also accepts a list inside a <code>rows</code> field.</p>
+    <p>The analyzer can send CSV or a JSON list of measured rows in the same order. Use <code>null</code> or an empty string for missing JSON measurements. IMEX also accepts a list inside a <code>rows</code> field.</p>
     <pre>[{"Yield":72.5,"Purity":97.1},{"Yield":84.0,"Purity":96.3}]</pre>
     <p>For serial, TCP and USB, end a JSON message with a newline or a CSV batch with a blank line. A TCP sender can also close the connection after the full batch. For UDP, send the complete batch in one datagram.</p>
     <div class="note">The activity log reports rejected readouts and delivery errors. IMEX retries an interrupted upload and keeps delivery receipts across restarts. If it reports an unconfirmed instrument delivery, check whether the hardware ran the batch before starting a new campaign.</div>

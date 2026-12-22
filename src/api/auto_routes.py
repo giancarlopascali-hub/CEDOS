@@ -20,6 +20,7 @@ import pandas as pd
 from flask import Blueprint, g, jsonify, request, send_file
 
 from src.api.hosting import is_hosted_environment
+from src.auto_measurements import ordered_measurements, same_setting
 
 
 auto_bp = Blueprint("auto", __name__)
@@ -136,17 +137,6 @@ def _fingerprint(value):
         raise ValueError("The exchange payload contains invalid values.") from exc
 
 
-def _same_cell(left, right):
-    """Compare CSV number strings to their in-memory numeric equivalents."""
-    if left == right:
-        return True
-    try:
-        left_number, right_number = float(left), float(right)
-        return math.isfinite(left_number) and math.isfinite(right_number) and left_number == right_number
-    except (TypeError, ValueError, OverflowError):
-        return False
-
-
 def _valid_feature_value(value):
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         return False
@@ -175,8 +165,6 @@ def _proposal_payload(body):
     if isinstance(config_revision, bool) or not isinstance(config_revision, int) or config_revision < 0:
         raise ValueError("config_rev must be a nonnegative integer.")
     columns = _unique_names(body.get("columns"), "columns")
-    if "row_id" in columns:
-        raise ValueError("row_id is reserved for exchange identity, not a dataset column.")
     objectives = _unique_names(body.get("objective_names"), "objective_names")
     if any(name not in columns for name in objectives):
         raise ValueError("Every objective name must occur in columns.")
@@ -191,28 +179,19 @@ def _proposal_payload(body):
         raise ValueError("suggestions, features_only and rows must have the same length.")
     if any(not isinstance(item, dict) for item in suggestions + features_only + rows):
         raise ValueError("Each suggested experiment must be an object.")
-    row_ids = [_identifier(row.get("row_id"), "row_id") for row in rows]
-    if len(row_ids) != len(set(row_ids)):
-        raise ValueError("A proposal cannot repeat a row_id.")
-    if any(name not in columns and name != "row_id" for row in rows for name in row):
-        raise ValueError("A proposal row contains an unknown dataset column.")
     for index, feature_row in enumerate(features_only):
-        if feature_row.get("row_id", row_ids[index]) != row_ids[index]:
-            raise ValueError("A features_only row_id does not match its proposal row.")
-        if not any(name != "row_id" for name in feature_row):
-            raise ValueError("Each features_only row needs at least one feature.")
-        if any(name not in columns and name != "row_id" for name in feature_row):
-            raise ValueError("features_only references an unknown dataset column.")
-        if any(name in objectives for name in feature_row):
-            raise ValueError("features_only cannot contain objective columns.")
+        if not feature_row or not set(feature_row).issubset(columns):
+            raise ValueError("Each experiment needs selected feature columns.")
+        if feature_row.keys() != features_only[0].keys() or any(name in objectives for name in feature_row):
+            raise ValueError("All experiments must use the same feature columns and exclude objectives.")
         for name, value in feature_row.items():
-            if name == "row_id":
-                continue
             if not _valid_feature_value(value):
                 raise ValueError(f"Proposed feature {name} needs a finite scalar value.")
-        if any(name not in rows[index] or not _same_cell(value, rows[index][name])
-               for name, value in feature_row.items() if name != "row_id"):
-            raise ValueError("A proposed feature differs from its pending dataset row.")
+            if name not in rows[index] or not same_setting(value, rows[index][name]):
+                raise ValueError("A proposed feature differs from its pending dataset row.")
+        for name, value in rows[index].items():
+            if name not in columns or (value not in (None, "") and not _valid_feature_value(value)):
+                raise ValueError("Unexpected column or invalid value in the pending dataset. Refresh CEDOS.")
     payload = deepcopy(body)
     payload.update({
         "campaign_id": campaign_id,
@@ -222,72 +201,15 @@ def _proposal_payload(body):
         "config_rev": config_revision,
         "columns": columns,
         "objective_names": objectives,
-        "row_ids": row_ids,
     })
     _fingerprint(payload)
     return payload
 
 
-def _results_payload(body, proposal):
-    if not isinstance(body, dict):
-        raise ValueError("Results must be an identified JSON object.")
-    campaign_id = _identifier(body.get("campaign_id"), "campaign_id")
-    proposal_id = _identifier(body.get("proposal_id"), "proposal_id")
-    if campaign_id != proposal["campaign_id"] or proposal_id != proposal["proposal_id"]:
-        raise ValueError("Results identify a different campaign or proposal.")
-    rows = body.get("rows")
-    if not isinstance(rows, list) or len(rows) != len(proposal["row_ids"]):
-        raise ValueError("Results must contain exactly one row per proposed experiment.")
-    by_id = {}
-    allowed = set(proposal["columns"]) | {"row_id"}
-    proposed_rows = {row["row_id"]: row for row in proposal["rows"]}
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError("Every result row must be an object.")
-        row_id = _identifier(row.get("row_id"), "row_id")
-        if row_id in by_id:
-            raise ValueError("Results contain a duplicate row_id.")
-        if any(name not in allowed for name in row):
-            raise ValueError("A result contains an unknown dataset column.")
-        if row_id not in proposed_rows:
-            raise ValueError("Result row IDs do not match the proposed experiments.")
-        for name, value in row.items():
-            if name == "row_id" or name in proposal["objective_names"]:
-                continue
-            if name not in proposed_rows[row_id] or not _same_cell(value, proposed_rows[row_id][name]):
-                raise ValueError(f"Result row {row_id} changes proposed {name}.")
-        for objective in proposal["objective_names"]:
-            value = row.get(objective)
-            if value is None or value == "" or isinstance(value, bool):
-                raise ValueError(f"Result row {row_id} lacks numeric objective {objective}.")
-            try:
-                if not math.isfinite(float(value)):
-                    raise ValueError
-            except (TypeError, ValueError):
-                raise ValueError(f"Result row {row_id} lacks numeric objective {objective}.") from None
-        by_id[row_id] = row
-    if set(by_id) != set(proposal["row_ids"]):
-        raise ValueError("Result row IDs do not match the proposed experiments.")
-    normalized = {
-        "campaign_id": campaign_id,
-        "proposal_id": proposal_id,
-        "rows": [deepcopy(by_id[row_id]) for row_id in proposal["row_ids"]],
-    }
-    _fingerprint(normalized)
-    return normalized
-
-
 def _result_signature(body):
-    """Order-independent signature for a measurement upload retry."""
-    rows = body.get("rows")
-    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        raise ValueError("Results must contain identified rows.")
-    row_ids = [_identifier(row.get("row_id"), "row_id") for row in rows]
-    if len(row_ids) != len(set(row_ids)):
-        raise ValueError("Results contain a duplicate row_id.")
-    canonical = {"campaign_id": body["campaign_id"], "proposal_id": body["proposal_id"],
-                 "rows": sorted(rows, key=lambda row: row["row_id"])}
-    return hashlib.sha256(_fingerprint(canonical).encode("utf-8")).hexdigest()
+    # The order is meaningful. An exact retransmission can be acknowledged
+    # after a lost response without ever writing a second set of measurements.
+    return hashlib.sha256(_fingerprint(body).encode("utf-8")).hexdigest()
 
 
 def _current(campaign_id, proposal_id=None):
@@ -332,6 +254,8 @@ def proposal():
                 "proposal_id": payload["proposal_id"],
                 "iteration": g.exchange["iteration"], "duplicate": True,
             })
+        if same_campaign and payload["proposal_id"] in g.exchange["completed_results"]:
+            return _error("That batch has already been merged.", 409)
         if same_campaign and g.exchange["status"] not in {"idle", "merged", "cancelled"}:
             return _error("Finish or cancel the current proposal before sending another.", 409)
         if not same_campaign and g.exchange["status"] not in {"idle", "merged", "cancelled"}:
@@ -395,32 +319,59 @@ def release_proposal(proposal_id):
 
 @auto_bp.route("/auto/results", methods=["POST", "GET"])
 def results():
-    if request.method == "GET":
-        with _AUTO_STATE_LOCK:
-            if g.exchange["results"] is None:
-                return jsonify({"status": "waiting"}), 202
-            response = deepcopy(g.exchange["results"])
-        return jsonify(response)
+    body = request.args if request.method == "GET" else request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("Update CEDOS-IMEX to 2.3 or later to identify the batch.")
+    try:
+        campaign_id = _identifier(body.get("campaign_id"), "campaign_id")
+        proposal_id = _identifier(body.get("proposal_id"), "proposal_id")
+        if request.method == "POST":
+            signature = _result_signature(body)
+    except ValueError as exc:
+        return _error(str(exc))
 
-    body = request.get_json(silent=True)
-    if body is None:
-        return _error("A JSON results payload is required.")
     with _AUTO_STATE_LOCK:
-        g.exchange["results"] = deepcopy(body)
-        g.exchange["results_fingerprint"] = None
-        g.exchange["status"] = "results_ready"
-    return jsonify({"status": "success"})
+        state = g.exchange
+        if request.method == "POST" and state["campaign_id"] == campaign_id:
+            if state["completed_results"].get(proposal_id) == signature:
+                return jsonify(status="success", duplicate=True)
+        if not _current(campaign_id, proposal_id) or state["proposal"] is None:
+            return _error("The requested batch is no longer active.", 409)
+        if request.method == "GET":
+            if state["status"] == "merged":
+                return "", 204
+            if state["results"] is None:
+                return jsonify(status="waiting"), 202
+            return jsonify(state["results"])
+        if state["status"] not in {"dispatched", "results_ready", "merged"}:
+            return _error("The proposal has not been dispatched.", 409)
+        if state["results"] is not None:
+            if state["results_fingerprint"] != signature:
+                return _error("Different results have already been accepted for this batch.", 409)
+            return jsonify(status="success", duplicate=True)
+        try:
+            rows = ordered_measurements(body.get("rows"), state["proposal"])
+        except ValueError as exc:
+            return _error(str(exc))
+        state["results"] = {"campaign_id": campaign_id, "proposal_id": proposal_id, "rows": rows}
+        state["results_fingerprint"] = signature
+        state["status"] = "results_ready"
+    return jsonify(status="success", duplicate=False)
 
 
 @auto_bp.post("/auto/results/<proposal_id>/ack")
 def acknowledge_results(proposal_id):
-    body = request.get_json(silent=True) or {}
-    campaign_id = body.get("campaign_id")
+    body = request.get_json(silent=True)
+    campaign_id = body.get("campaign_id") if isinstance(body, dict) else None
     with _AUTO_STATE_LOCK:
-        if campaign_id is None or _current(campaign_id, proposal_id):
-            g.exchange["status"] = "merged"
-    return jsonify({"status": "merged", "campaign_id": campaign_id,
-                    "proposal_id": proposal_id})
+        if not _current(campaign_id, proposal_id) or g.exchange["results"] is None:
+            return _error("No results for this batch are awaiting confirmation.", 409)
+        completed = g.exchange["completed_results"]
+        completed[proposal_id] = g.exchange["results_fingerprint"]
+        while len(completed) > 16:
+            completed.pop(next(iter(completed)))
+        g.exchange["status"] = "merged"
+    return jsonify(status="merged", campaign_id=campaign_id, proposal_id=proposal_id)
 
 
 @auto_bp.post("/auto/stop")

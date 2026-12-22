@@ -1,4 +1,4 @@
-/** Identified Auto proposal rows and stable, measured-result scoring. */
+/** Ordered Auto proposal rows and stable, measured-result scoring. */
 
 export function newCampaignId() {
     return globalThis.crypto?.randomUUID?.()
@@ -18,14 +18,10 @@ export function buildProposalRows(columns, featureNames, suggestions, priorDefau
     for (const name of Object.keys(priorDefaults)) {
         if (!columns.includes(name)) throw new Error(`Prior ${name} is absent from the dataset.`);
     }
-    const ids = new Set();
     const rows = suggestions.map(suggestion => {
         if (!suggestion || typeof suggestion !== 'object' || Array.isArray(suggestion)) {
             throw new Error('An optimizer suggestion is invalid.');
         }
-        const row_id = newCampaignId();
-        if (ids.has(row_id)) throw new Error('Unable to assign distinct proposal row IDs.');
-        ids.add(row_id);
         const features = {};
         for (const name of featureNames) {
             const featureValue = suggestion[name];
@@ -41,10 +37,9 @@ export function buildProposalRows(columns, featureNames, suggestions, priorDefau
             return '';
         });
         return {
-            row_id,
             features,
             datasetRow,
-            proposalRow: { row_id, ...Object.fromEntries(columns.map((name, i) => [name, datasetRow[i]])) }
+            proposalRow: Object.fromEntries(columns.map((name, i) => [name, datasetRow[i]]))
         };
     });
     return rows;
@@ -55,6 +50,10 @@ export function mergeProposalResults(
 ) {
     if (!pending) {
         throw new Error('No pending proposal is waiting for hardware results.');
+    }
+    if (!Array.isArray(payload) && (payload?.campaign_id !== pending.campaign_id
+        || payload?.proposal_id !== pending.proposal_id)) {
+        throw new Error('Received measurements for a different batch.');
     }
     const measuredRows = Array.isArray(payload) ? payload : payload?.rows;
     if (!Array.isArray(measuredRows)) {
@@ -68,27 +67,34 @@ export function mergeProposalResults(
         error.code = 'RESULT_ROW_MISMATCH';
         throw error;
     }
-    const byId = new Map(pending.rows.map(row => [row.row_id, row]));
-    const useIds = measuredRows.length > 0 && measuredRows.every(
-        measured => measured && typeof measured.row_id === 'string' && byId.has(measured.row_id)
-    ) && new Set(measuredRows.map(m => m.row_id)).size === pending.rows.length;
-
     const assignments = [];
     measuredRows.forEach((measured, rowIdx) => {
-        const target = useIds ? byId.get(measured.row_id) : pending.rows[rowIdx];
+        const target = pending.rows[rowIdx];
         if (!target || !dataset.includes(target.datasetRow)) {
             throw new Error('The pending dataset changed before its hardware results arrived.');
         }
+        if (!measured || Array.isArray(measured) || typeof measured !== 'object') {
+            throw new Error('Each measurement must be a row of objective values.');
+        }
+        for (const [name, expected] of Object.entries({ ...target.features, ...priorDefaults })) {
+            if (!Object.hasOwn(measured, name)) continue;
+            const value = String(measured[name] ?? '').trim();
+            const matches = typeof expected === 'number'
+                ? value !== '' && Number(value) === expected : value === String(expected).trim();
+            if (!matches) throw new Error(`Check experiment ${rowIdx + 1}: ${name} differs from the proposal.`);
+        }
         for (const name of objectiveNames) {
             const index = columns.indexOf(name);
-            if (index < 0) continue;
-            const raw = measured && typeof measured === 'object' ? measured[name] : undefined;
+            if (index < 0 || !Object.hasOwn(measured, name)) {
+                throw new Error(`Missing objective column '${name}'.`);
+            }
+            const raw = measured[name];
             const trimmed = typeof raw === 'string' ? raw.trim() : raw;
-            const asNumber = trimmed !== '' && trimmed !== null && trimmed !== undefined && typeof trimmed !== 'boolean'
-                ? Number(trimmed) : NaN;
-            const value = raw === undefined || raw === null ? ''
-                : (Number.isFinite(asNumber) ? asNumber : raw);
-            assignments.push([target.datasetRow, index, value]);
+            const blank = trimmed === '' || trimmed === null;
+            if (!blank && (!['string', 'number'].includes(typeof trimmed) || !Number.isFinite(Number(trimmed)))) {
+                throw new Error(`Invalid measurement for '${name}' in experiment ${rowIdx + 1}.`);
+            }
+            assignments.push([target.datasetRow, index, blank ? '' : Number(trimmed)]);
         }
     });
     for (const [row, index, value] of assignments) row[index] = value;
@@ -181,7 +187,7 @@ export function bestMeasuredScore(dataset, columns, objectives, reference) {
 }
 
 /** Called once after each identified, fully merged optimizer batch. */
-export function evaluateMeasuredStop(campaign, measuredScore, now = Date.now()) {
+export function evaluateMeasuredStop(campaign, measuredScore, now = Date.now(), scorable = true) {
     const condition = campaign.stopCondition;
     campaign.completedIterations += 1;
     const improved = measuredScore !== null &&
@@ -189,7 +195,7 @@ export function evaluateMeasuredStop(campaign, measuredScore, now = Date.now()) 
     if (improved) {
         campaign.bestScore = measuredScore;
         campaign.noImprovementCount = 0;
-    } else {
+    } else if (scorable) {
         campaign.noImprovementCount += 1;
     }
     const limit = Number(condition.value);
