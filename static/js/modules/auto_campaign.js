@@ -123,15 +123,21 @@ export function bestMeasuredScore(dataset, columns, objectives, reference) {
     if (objectives.length === 1 && objectives[0].type !== 'target') {
         const obj = objectives[0], index = columns.indexOf(obj.name);
         const sign = obj.type === 'minimize' ? -1 : 1;
-        let best = -Infinity;
+        let best = -Infinity, bestRow = null;
         for (const row of dataset) {
             const raw = row[index];
             if (raw == null || typeof raw === 'boolean' || String(raw).trim() === '') continue;
             const value = Number(raw);
-            if (Number.isFinite(value)) best = Math.max(best, sign * value);
+            if (Number.isFinite(value) && sign * value > best) {
+                best = sign * value;
+                bestRow = row;
+            }
         }
-        return Number.isFinite(best)
-            ? { ...empty, score: best, display: (sign * best).toFixed(3) } : empty;
+        if (!bestRow) return empty;
+        return {
+            ...empty, score: best, display: (sign * best).toFixed(3), measurement: sign * best,
+            referenceScore: globalScorer(columns, objectives, reference)?.(bestRow) ?? null
+        };
     }
     const scoreRow = globalScorer(columns, objectives, reference);
     const label = objectives.length === 1 ? 'Best target match' : 'Best Global Success';
@@ -143,6 +149,27 @@ export function bestMeasuredScore(dataset, columns, objectives, reference) {
         }
     }
     return { label, score: best, display: best === null ? '—' : formatSuccess(best * 100) };
+}
+
+/** Snapshot measured progress for both the on-screen log and Save Log. */
+export function autoProgressEntry(stage, objectives, overall, batch = null) {
+    const single = objectives.length === 1 ? objectives[0] : null;
+    const directional = single && single.type !== 'target';
+    const metric = !single ? 'Global Success' : directional
+        ? `${single.name} (${single.type}, reference %)` : `${single.name} match to target ${single.target}`;
+    const describe = result => {
+        if (result.score === null) return 'unavailable';
+        if (!directional) return result.display;
+        const percent = result.referenceScore === null
+            ? 'reference pending' : formatSuccess(result.referenceScore * 100);
+        // Preserve small or precise measurements that the dashboard rounds.
+        const value = Number(result.display) === result.measurement ? result.display : result.measurement;
+        return `${value} (${percent})`;
+    };
+    const parts = [stage, metric];
+    if (batch) parts.push(`Batch best ${describe(batch)}`);
+    parts.push(`Best so far ${describe(overall)}`);
+    return parts.join(' | ');
 }
 
 /** Called once after each identified, fully merged optimizer batch. */

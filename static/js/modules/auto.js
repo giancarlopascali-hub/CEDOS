@@ -8,7 +8,7 @@ import { yieldTBOSurfaceWorker } from './tbo.js';
 import { buildAutoOptimizerPayload, submitAutoOptimization } from './auto_optimizer.js';
 import {
     newCampaignId, buildProposalRows, mergeProposalResults,
-    removePendingProposalRows, bestMeasuredScore,
+    removePendingProposalRows, bestMeasuredScore, autoProgressEntry,
     evaluateMeasuredStop
 } from './auto_campaign.js';
 
@@ -383,7 +383,7 @@ async function pollForResults(current, pending) {
                 if (pending.optimizer === 'doe') {
                     enterOptimizerReview(current);
                 } else {
-                    await afterMeasuredOptimizerBatch(current, complete > 0);
+                    await afterMeasuredOptimizerBatch(current, pending, complete > 0);
                 }
                 return;
             }
@@ -422,12 +422,13 @@ function enterOptimizerReview(current) {
     step3?.classList.remove('disabled');
     if (ready) { ready.disabled = false; ready.checked = false; }
     byId('step-4')?.classList.add('disabled');
+    log(autoProgressEntry('DoE baseline', window.currentDoEObjectives, getBestScoreAndLabel()));
     log(`DoE is measured. Review ${optimizerName()} features, objectives, constraints and Prior Targets before continuing.`, 'success');
     setState('review_optimizer');
     openSetupModule(current.optimizer);
 }
 
-async function afterMeasuredOptimizerBatch(current, scorable) {
+async function afterMeasuredOptimizerBatch(current, pending, scorable) {
     if (current.scoreReference.status !== 'ready') {
         current.scoreReference = scoreReference(window.currentData, window.currentColumns, current.objectives);
         if (current.scoreReference.status === 'ready' && current.objectives.length > 1) {
@@ -442,6 +443,12 @@ async function afterMeasuredOptimizerBatch(current, scorable) {
     window.autoBestScore = current.bestScore;
     window.autoNoImprovementCount = current.noImprovementCount;
     updateStats();
+    // Only confirmed optimizer batches reach this point. Use their own rows
+    // and the same reference as the dashboard, including on the last iteration.
+    const batch = bestMeasuredScore(pending.rows.map(row => row.datasetRow), pending.columns,
+        current.objectives, current.scoreReference);
+    log(autoProgressEntry(`Iteration ${current.completedIterations} (${optimizerName()})`,
+        current.objectives, scored, batch));
     if (stop) {
         await finishCampaign(current, 'completed',
             `Stopping condition met after ${current.completedIterations} measured optimizer batch(es).`);
@@ -687,6 +694,7 @@ function beginOptimization(current) {
         window.autoCurrentIteration = 0;
         updateStats();
         log(`Auto ${optimizerName()} started. Stop: ${stopCondition.type} = ${stopCondition.value}.`);
+        log(autoProgressEntry(`${optimizerName()} baseline`, current.objectives, current.scoreDisplay));
         setState('optimizing');
         void runOptimizer(current);
     } catch (error) {

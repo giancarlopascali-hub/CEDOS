@@ -61,8 +61,47 @@ test('Auto waits for a scoreable joint reference without treating blanks as no i
 import assert from 'node:assert/strict';
 import {
     buildProposalRows, mergeProposalResults, removePendingProposalRows,
-    bestMeasuredScore, evaluateMeasuredStop
+    autoProgressEntry, bestMeasuredScore, evaluateMeasuredStop
 } from '../../static/js/modules/auto_campaign.js';
+
+test('iteration entries use raw measurements and the unrounded reference percentage for either direction', () => {
+    for (const type of ['maximize', 'minimize']) {
+        clearScoreReference();
+        const objectives = [{ name: 'Yield', type }];
+        const columns = ['x', 'Yield'];
+        const history = [[1, 0.0001], [2, 0.0003]];
+        const ref = scoreReference(history, columns, objectives);
+        const score = rows => bestMeasuredScore(rows, columns, objectives, ref);
+        const batch = [[3, ''], [4, 0.0002], [5, 0.00025]];
+        const line = autoProgressEntry('Iteration 2 (BO)', objectives, score(history), score(batch));
+        assert.ok(line.includes(type === 'maximize' ? 'Batch best 0.00025 (75.00%)' : 'Batch best 0.0002 (50.00%)'));
+        assert.ok(line.endsWith(type === 'maximize' ? 'Best so far 0.0003 (100.00%)' : 'Best so far 0.0001 (100.00%)'));
+        const zero = autoProgressEntry('Iteration 3 (BO)', objectives, score(history), score([[6, 0]]));
+        assert.ok(zero.includes(type === 'maximize' ? '(-50.00%)' : '(150.00%)'));
+    }
+});
+
+test('the log distinguishes missing results from a real zero and a pending reference', () => {
+    const goals = [{ name: 'cost', type: 'minimize' }];
+    const ref = scoreReference([[0]], ['cost'], goals);
+    const score = rows => bestMeasuredScore(rows, ['cost'], goals, ref);
+    assert.equal(autoProgressEntry('Iteration 1 (TransBO)', goals, score([[0]]), score([['']])),
+        'Iteration 1 (TransBO) | cost (minimize, reference %) | Batch best unavailable | Best so far 0.000 (reference pending)');
+});
+
+test('the log records target match and weighted global success, including a batch below the incumbent', () => {
+    const columns = ['pH', 'yield'];
+    const rows = [[-2, 0], [0, 10]];
+    const goals = [{ name: 'pH', type: 'target', target: 0, importance: 30 }];
+    const line = () => {
+        const ref = scoreReference(rows, columns, goals);
+        const score = data => bestMeasuredScore(data, columns, goals, ref);
+        return autoProgressEntry('Iteration 2 (BO)', goals, score(rows), score([[1, 4], ['', 100]]));
+    };
+    assert.equal(line(), 'Iteration 2 (BO) | pH match to target 0 | Batch best 50.00% | Best so far 100.00%');
+    goals.push({ name: 'yield', type: 'maximize', importance: 70 });
+    assert.equal(line(), 'Iteration 2 (BO) | Global Success | Batch best 43.00% | Best so far 100.00%');
+});
 
 test('positional measurements update only proposal-owned rows, allow blanks, retain Prior Targets, and reject row count mismatch', () => {
     const columns = ['temperature', 'source', 'yield'];

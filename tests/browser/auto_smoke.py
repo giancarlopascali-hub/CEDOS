@@ -292,6 +292,61 @@ def run_auto_unlock(browser, transfer=False):
     return f'{module} manual run after stopping and hiding Auto'
 
 
+def saved_log(page):
+    page.locator('.module-btn[data-module="auto"]').click()
+    entries = page.locator('#auto-activity-log > *').all_text_contents()
+    with page.expect_download() as event:
+        page.locator('#save-auto-log-btn').click()
+    log = event.value
+    assert log.suggested_filename.startswith('cedos_auto_') and log.suggested_filename.endswith('.txt')
+    saved = log.path().read_text(encoding='utf-8')
+    assert entries and all(entry in saved for entry in entries)
+    return saved
+
+
+def run_iteration_log(browser, transfer=False):
+    page, errors = make_page(browser)
+    page.on('dialog', lambda dialog: dialog.accept())
+    page.locator('#cedos-auto-toggle').check()
+    page.locator('#cedos-transbo-toggle').set_checked(transfer)
+    configure_existing_data(page, transfer)
+    page.evaluate("""transfer => {
+        if (transfer) {
+            window.currentColumns.push('cost');
+            window.currentData.forEach((row, i) => row.push(3 - i));
+            window.columnRoles.cost = 'objective';
+            window.objectiveConfigs.y.importance = 50;
+            window.objectiveConfigs.cost = {name:'cost',type:'minimize',target:'',importance:50,included:true};
+        } else {
+            Object.assign(window.objectiveConfigs.y, {type:'target',target:'4'});
+        }
+        window.cedos.notifyDatasetMutation('Dataset uploaded');
+        window.renderSetup();
+        window.renderMainTable();
+    }""", transfer)
+    start_direct_optimizer(page, iterations=2)
+    send_hardware_result(page, measured='y,cost\n4,0\n' if transfer else 2)
+    page.wait_for_function("""window.autoCurrentIteration === 1 &&
+        window.cedos.campaignState === 'awaiting_hardware'""", timeout=30000)
+    if transfer:
+        first = 'Iteration 1 (TransBO) | Global Success | Batch best 150.00% | Best so far 150.00%'
+        second = 'Iteration 2 (TransBO) | Global Success | Batch best 0.00% | Best so far 150.00%'
+    else:
+        first = 'Iteration 1 (BO) | y match to target 4 | Batch best 33.33% | Best so far 66.67%'
+        second = 'Iteration 2 (BO) | y match to target 4 | Batch best 100.00% | Best so far 100.00%'
+    assert page.locator('#auto-best-score').text_content() == ('150.00%' if transfer else '66.67%')
+    midway = page.locator('#auto-activity-log').text_content()
+    assert first in midway and 'Iteration 2 (' not in midway, midway
+    send_hardware_result(page, measured='y,cost\n1,3\n' if transfer else 4)
+    page.wait_for_function("window.cedos.campaignState === 'completed'", timeout=25000)
+    saved = saved_log(page)
+    assert saved.count(first) == saved.count(second) == 1, saved
+    assert saved.index(first) < saved.index(second) < saved.index('Stopping condition met')
+    assert not errors, errors
+    page.close()
+    return ('TransBO Global Success' if transfer else 'BO target match') + ' per iteration and exported log'
+
+
 def run_direct(browser, transfer=False):
     page, errors = make_page(browser)
     auto_guide = page.locator('a[href="/auto-guide"]').first
@@ -343,15 +398,11 @@ def run_direct(browser, transfer=False):
     snapshot = page.evaluate('({data:window.currentData, iterations:window.autoCurrentIteration})')
     assert snapshot['iterations'] == 1
     assert snapshot['data'][-1][-1] == 42
-    page.locator('.module-btn[data-module="auto"]').click()
-    entries = page.locator('#auto-activity-log > *').all_text_contents()
-    with page.expect_download() as event:
-        page.locator('#save-auto-log-btn').click()
-    log = event.value
-    assert log.suggested_filename.startswith('cedos_auto_') and log.suggested_filename.endswith('.txt')
-    saved = log.path().read_text(encoding='utf-8')
+    saved = saved_log(page)
     assert 'Measured batches: 1' in saved and 'State: completed' in saved
-    assert entries and all(entry in saved for entry in entries)
+    label = 'TransBO' if transfer else 'BO'
+    assert f'{label} baseline | y (maximize, reference %) | Best so far 3.000 (100.00%)' in saved
+    assert f'Iteration 1 ({label}) | y (maximize, reference %) | Batch best 42.000 (2050.00%) | Best so far 42.000 (2050.00%)' in saved
     assert not errors, errors
     page.close()
     return 'direct TransBO' if transfer else 'direct BO'
@@ -396,6 +447,8 @@ def run_doe_handoff(browser):
     page.wait_for_function("window.cedos.campaignState === 'completed'", timeout=20000)
     assert page.evaluate('window.autoCurrentIteration') == 1
     assert page.evaluate('window.currentData[1][1]') == 99
+    saved = saved_log(page)
+    assert 'DoE baseline |' in saved and 'Iteration 1 (TransBO)' in saved and 'Iteration 2 (' not in saved
     assert not errors, errors
     page.close()
     return 'DoE to TransBO review and measured optimization'
@@ -476,6 +529,10 @@ def run_retry_after_blank(browser, transfer=False):
     page.wait_for_function("window.cedos.campaignState === 'completed'", timeout=25000)
     assert page.evaluate('window.currentData.slice(-2).map(row => row.at(-1))') == ['', 0]
     assert page.evaluate("window.autoCurrentIteration") == 2
+    saved = saved_log(page)
+    assert saved.count('Iteration 1 (') == saved.count('Iteration 2 (') == 1
+    assert 'Batch best unavailable | Best so far 3.000 (100.00%)' in saved
+    assert 'Batch best 0.000 (-50.00%) | Best so far 3.000 (100.00%)' in saved
     assert not errors, errors
     page.close()
     return f"{'TransBO' if transfer else 'BO'} blank batch retained, confirmation retried, second batch measured"
@@ -498,6 +555,7 @@ def run_row_mismatch(browser, transfer=False):
     assert any('Mismatch: Received 2 objective results from IMEX, but expected 1' in msg for msg in dialogs), dialogs
     after_len = page.evaluate('window.currentData.length')
     assert after_len == before_len - 1, (before_len, after_len)
+    assert 'Iteration 1 (' not in page.locator('#auto-activity-log').text_content()
     assert not errors, errors
     page.close()
     return f"{'TransBO' if transfer else 'BO'} alerts, stops and drops empty pending rows on mismatch"
@@ -512,6 +570,7 @@ if __name__ == '__main__':
             for transfer in (False, True):
                 print('PASS:', run_auto_unlock(browser, transfer))
             for transfer in (False, True):
+                print('PASS:', run_iteration_log(browser, transfer))
                 print('PASS:', run_blank_objective(browser, transfer))
                 print('PASS:', run_row_mismatch(browser, transfer))
                 print('PASS:', run_retry_after_blank(browser, transfer))
