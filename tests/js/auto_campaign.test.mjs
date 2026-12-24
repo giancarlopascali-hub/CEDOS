@@ -1,8 +1,67 @@
 import test from 'node:test';
+import {
+    scoreReference, clearScoreReference, requestScoreReference, buildGlobalSuccessTrendTraces
+} from '../../static/js/modules/objective_trend.js';
+
+test.beforeEach(clearScoreReference);
+
+test('Auto and both trend scopes share a fixed reference with the estimator and SA requests', () => {
+    const columns = ['yield', 'cost', 'pH'];
+    const objectives = [
+        { name: 'yield', type: 'maximize', importance: 50 },
+        { name: 'cost', type: 'minimize', importance: 30 },
+        { name: 'pH', type: 'target', target: '0', importance: 20 }
+    ];
+    const rows = [[0.2, 0.5, -0.4], [0.4, 0.3, 0.1], [20, -8, '']];
+    const ref = scoreReference(rows, columns, objectives);
+    const win = { currentData: rows, currentColumns: columns };
+    assert.equal(ref.baselineRowCount, 2);
+    assert.equal(bestMeasuredScore(rows, columns, objectives, ref).display, '95.00%');
+    rows.push([0.6, 0.2, 0], [0.2, 0.9, 1], ['', 0, 0]);
+    const server = requestScoreReference(objectives, win);
+    assert.equal(server.baselineRowCount, 2);
+    assert.deepEqual(server.objectives.map(o => [o.worst, o.best]), [[0.2, 0.4], [-0.5, -0.3], [-0.4, 0]]);
+    const roles = Object.fromEntries(columns.map(name => [name, 'objective']));
+    const configs = Object.fromEntries(objectives.map(o => [o.name, o]));
+    const [observed, best] = buildGlobalSuccessTrendTraces(columns, rows, roles, configs, ref);
+    const auto = bestMeasuredScore(rows, columns, objectives, ref);
+    assert.equal(auto.display, '165.00%');
+    assert.equal(auto.score * 100, best.y.at(-1));
+    assert.deepEqual(observed.x, [1, 2, 4, 5]);
+    assert.ok(observed.y.at(-1) < 0);
+    const [subset] = buildGlobalSuccessTrendTraces(columns, rows, roles, configs, ref, { rowIndices: [3] });
+    assert.equal(subset.y[0], best.y.at(-1));
+    objectives[0].importance = 10;
+    assert.equal(scoreReference(rows, columns, objectives), ref);
+    assert.notEqual(bestMeasuredScore(rows, columns, objectives, ref).display, auto.display);
+    clearScoreReference();
+    assert.equal(requestScoreReference(objectives, win).baselineRowCount, 4);
+    objectives[2].target = '0.7';
+    assert.equal(requestScoreReference(objectives, win).objectives[2].target, 0.7);
+});
+
+test('Auto waits for a scoreable joint reference without treating blanks as no improvement', () => {
+    const columns = ['a', 'b'];
+    const objectives = columns.map(name => ({ name, type: 'maximize' }));
+    const rows = [[1, ''], ['', 8], [1, 1]];
+    const ref = scoreReference(rows, columns, objectives);
+    assert.equal(ref.status, 'pending');
+    const score = bestMeasuredScore(rows, columns, objectives, ref);
+    assert.equal(score.score, null);
+    const campaign = { stopCondition: { type: 'improvement', value: 1 },
+        completedIterations: 0, noImprovementCount: 0, bestScore: null };
+    assert.equal(evaluateMeasuredStop(campaign, score.score), false);
+    assert.equal(campaign.noImprovementCount, 0);
+    assert.equal(campaign.completedIterations, 1);
+    rows.push([2, 2]);
+    const ready = scoreReference(rows, columns, objectives);
+    assert.equal(ready.status, 'ready');
+    assert.equal(bestMeasuredScore(rows, columns, objectives, ready).score, 1);
+});
 import assert from 'node:assert/strict';
 import {
     buildProposalRows, mergeProposalResults, removePendingProposalRows,
-    scoreReference, bestMeasuredScore, evaluateMeasuredStop
+    bestMeasuredScore, evaluateMeasuredStop
 } from '../../static/js/modules/auto_campaign.js';
 
 test('positional measurements update only proposal-owned rows, allow blanks, retain Prior Targets, and reject row count mismatch', () => {
@@ -91,7 +150,7 @@ test('stop scoring uses measured outcomes and a fixed reference', () => {
     assert.equal(evaluateMeasuredStop(campaign,
         bestMeasuredScore(historical, columns, objectives, reference).score, 4000), true);
     assert.equal(campaign.completedIterations, 3);
-    assert.deepEqual(reference.yield, { min: 8, max: 10, scale: 2 });
+    assert.deepEqual(reference.objectives.map(o => [o.worst, o.best]), [[-10, -8]]);
 });
 
 test('target match uses the campaign-start scale rather than moving min/max', () => {
@@ -106,10 +165,7 @@ test('target match uses the campaign-start scale rather than moving min/max', ()
     rows.push([10, 20]);
     const after = bestMeasuredScore(rows, columns, objectives, reference);
     assert.equal(after.score, 1);
-    assert.equal(after.display, '100.0%');
-    assert.deepEqual(reference, {
-        a: { min: 0, max: 8, scale: 10 },
-        b: { min: 0, max: 18, scale: 20 }
-    });
+    assert.equal(after.display, '100.00%');
+    assert.deepEqual(reference.objectives.map(o => [o.worst, o.best]), [[-10, 0], [-20, 0]]);
     assert.ok(after.score > before.score);
 });

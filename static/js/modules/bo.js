@@ -1,3 +1,4 @@
+import { requestScoreReference, formatSuccess } from './objective_trend.js';
 import {
     exportCsvRows,
     detectParetoIndices,
@@ -404,6 +405,7 @@ export async function runBO() {
     }
 
     const tweaks = {
+        score_reference: requestScoreReference(objectives),
         batch_size:            document.getElementById('batch-size').value,
         acq_type:              document.getElementById('acq-type-select').value,
         multi_objective_method: objectives.length > 1
@@ -717,6 +719,7 @@ export async function runBOEstimate() {
         return;
     }
     const tweaks   = {
+        score_reference: requestScoreReference(objectives),
         kernel:                document.getElementById('kernel-select').value,
         optimization_strategy: strategy,
         objective_constraints: objectiveConstraints
@@ -738,7 +741,7 @@ export async function runBOEstimate() {
         }
 
         let html = '<div style="margin-bottom: 15px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color);">';
-        html += `<b>Estimated Global Success Score: <span style="font-size: 1.2rem; color: var(--accent-color);">${result.global_success}%</span></b></div>`;
+        html += `<b>Estimated Global Success Score: <span style="font-size: 1.2rem; color: var(--accent-color);">${formatSuccess(result.global_success)}</span></b></div>`;
         html += '<b>Predictions:</b><br>';
         for (const obj in result.predictions) {
             const val  = result.predictions[obj];
@@ -751,7 +754,7 @@ export async function runBOEstimate() {
             const errBadge = (err !== null && err !== undefined) ? `<span style="font-size: 0.85rem; color: var(--text-secondary); margin-left: 4px;">(&plusmn; ${err})</span>` : '';
             html += `<div style="display: flex; justify-content: space-between; align-items: center; margin: 4px 0;">
                         <span><b>${obj}:</b> ${val}${errBadge}${violationBadge}</span>
-                        <span style="color: ${succ > 80 ? '#22c55e' : (succ > 50 ? '#f59e0b' : '#ef4444')}">Success: ${succ}%</span>
+                        <span style="color: ${!Number.isFinite(succ) ? 'var(--text-secondary)' : succ > 80 ? '#22c55e' : (succ > 50 ? '#f59e0b' : '#ef4444')}">Success: ${formatSuccess(succ)}</span>
                      </div>`;
         }
         resultsDiv.innerHTML = html;

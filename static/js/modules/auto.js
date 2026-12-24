@@ -1,12 +1,14 @@
 /** CEDOS closed-loop controller. The EDOS and TransBO numerical engines are untouched. */
 
+import { scoreReference, requestScoreReference } from './objective_trend.js';
 import { cancelBackgroundJob } from '../utils.js';
 import { renderDoEResults } from './doe.js';
+import { doeObjectiveSettings } from './setup_csv.js';
 import { yieldTBOSurfaceWorker } from './tbo.js';
 import { buildAutoOptimizerPayload, submitAutoOptimization } from './auto_optimizer.js';
 import {
     newCampaignId, buildProposalRows, mergeProposalResults,
-    removePendingProposalRows, scoreReference, bestMeasuredScore,
+    removePendingProposalRows, bestMeasuredScore,
     evaluateMeasuredStop
 } from './auto_campaign.js';
 
@@ -194,7 +196,7 @@ function setState(state) {
 function updateStats() {
     const count = byId('auto-iteration-count');
     if (count) count.textContent = String(campaign?.completedIterations || 0);
-    const score = campaign?.scoreDisplay || getBestScoreAndLabel();
+    const score = getBestScoreAndLabel();
     const label = document.querySelector('.auto-stats-row .auto-stat-item:nth-child(2) .auto-stat-label');
     if (label) label.textContent = score.label;
     const value = byId('auto-best-score');
@@ -206,7 +208,7 @@ function updateStats() {
 }
 
 function getBestScoreAndLabel() {
-    if (campaign?.scoreDisplay) return campaign.scoreDisplay;
+    if (campaign?.active && campaign.scoreDisplay) return campaign.scoreDisplay;
     const columns = window.currentColumns || [];
     const objectives = columns.filter(name => window.columnRoles?.[name] === 'objective'
         && window.objectiveConfigs?.[name]?.included !== false)
@@ -263,10 +265,7 @@ function initializeDoEDataset(features, objectives) {
     });
     objectives.forEach(objective => {
         window.columnRoles[objective.name] = 'objective';
-        window.objectiveConfigs[objective.name] ||= {
-            name: objective.name, type: 'maximize', target: '',
-            importance: 100 / objectives.length, included: true
-        };
+        window.objectiveConfigs[objective.name] = { ...objective };
     });
     window.currentDoEFeatures = features;
     window.currentDoEObjectives = objectives;
@@ -429,6 +428,12 @@ function enterOptimizerReview(current) {
 }
 
 async function afterMeasuredOptimizerBatch(current, scorable) {
+    if (current.scoreReference.status !== 'ready') {
+        current.scoreReference = scoreReference(window.currentData, window.currentColumns, current.objectives);
+        if (current.scoreReference.status === 'ready' && current.objectives.length > 1) {
+            log('Global Success reference fixed from the first usable set of complete experiments.');
+        }
+    }
     const scored = bestMeasuredScore(window.currentData, window.currentColumns,
         current.objectives, current.scoreReference);
     current.scoreDisplay = scored;
@@ -460,6 +465,9 @@ async function runOptimizer(current) {
             if (campaign !== current || !current.active) return;
         }
         const adapter = buildAutoOptimizerPayload(current.optimizer);
+        if (adapter.payload.compute_performance) {
+            adapter.payload.tweaks.score_reference = requestScoreReference(adapter.payload.objectives);
+        }
         const controller = new AbortController();
         current.controller = controller;
         current.jobId = null;
@@ -517,9 +525,7 @@ function collectDoESetup() {
         type: row.querySelector('.doe-f-type')?.value,
         range: row.querySelector('.doe-f-range')?.value
     })).filter(feature => feature.name);
-    const objectives = Array.from(document.querySelectorAll('#doe-objectives-list tr'))
-        .map(row => ({ name: row.querySelector('.doe-o-name')?.value?.trim() }))
-        .filter(objective => objective.name);
+    const objectives = doeObjectiveSettings().filter(objective => objective.name);
     const names = [...features.map(feature => feature.name), ...objectives.map(objective => objective.name)];
     if (!features.length || !objectives.length || new Set(names).size !== names.length) {
         throw new Error('DoE needs distinct feature and objective names.');
@@ -667,6 +673,10 @@ function beginOptimization(current) {
         current.scoreReference = scoreReference(window.currentData, window.currentColumns, current.objectives);
         current.scoreDisplay = bestMeasuredScore(window.currentData, window.currentColumns,
             current.objectives, current.scoreReference);
+        if (current.scoreReference.status !== 'ready'
+            && (current.objectives.length > 1 || current.objectives[0]?.type === 'target')) {
+            log(current.scoreReference.reason + ' Score-based stopping waits for a usable reference.', 'warning');
+        }
         current.bestScore = current.scoreDisplay.score;
         current.noImprovementCount = 0;
         current.completedIterations = 0;
@@ -852,6 +862,11 @@ export function initAutoModule() {
     document.addEventListener('change', event => {
         if (event.target.matches('.bo-o-type, .tbo-obj-type')) updateTargetOptionAvailability();
     });
+    for (const event of ['cedos:dataset-changed', 'cedos:config-changed', 'cedos:score-reference-reset']) {
+        document.addEventListener(event, () => {
+            if (!campaign?.active) updateStats();
+        });
+    }
     document.addEventListener('cedos:visibility-changed', () => {
         if (byId('auto-select-bo')) byId('auto-select-bo').textContent = `Start with ${optimizerName()}`;
         if (byId('auto-goto-bo')) byId('auto-goto-bo').textContent = `Check ${optimizerName()} Setup`;

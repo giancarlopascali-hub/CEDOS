@@ -21,7 +21,7 @@ The [CEDOS Space](https://huggingface.co/spaces/realgcp/CEDOS) syncs automatical
 | Full Python suite | 320 passed on rerun; one Windows worker startup timeout on the first run did not reproduce |
 | Auto JavaScript contract tests | 6 passed |
 | CEDOS shell state test | Passed |
-| Source-content alignment | Eight shared files and the CEDOS-specific TransBO engine have pinned normalized hashes |
+| Source-content alignment | Six shared files, the three CEDOS engines and the Global Success calculation have pinned normalized hashes |
 | Manual browser DoE → BO → SA | Four DoE suggestions; measured values committed into shared dataset; BO handoff and SA view passed |
 | Real manual BO | Background job returned a suggestion without browser errors |
 | Real manual TransBO | GP job returned a suggestion using 3 eligible Prior rows from a 6-row dataset, without browser errors |

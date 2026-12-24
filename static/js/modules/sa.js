@@ -1,3 +1,4 @@
+import { requestScoreReference, formatSuccess } from './objective_trend.js';
 import {
     safeJson,
     escapeHtmlAttribute,
@@ -33,7 +34,7 @@ function downloadCorrelationCsv(trace) {
 }
 
 function downloadInteractionCsv(data, pair, objective) {
-    const rows = [[pair.split(' vs ').join(' \\ '), ...data.x]];
+    const rows = [[pair.split(' vs ').join(' \\ ') + ' (success %)', ...data.x]];
     data.y.forEach((level, i) => rows.push([level, ...data.z[i].map(v => v?.toFixed(4))]));
     _downloadCSV(rows, `SA_CatInteraction_${pair}_${objective}`);
 }
@@ -110,7 +111,7 @@ export function renderSASetup() {
                 <option value="minimize" ${cfg.type === 'minimize' ? 'selected' : ''}>minimize</option>
                 <option value="target"   ${cfg.type === 'target'   ? 'selected' : ''}>target</option>
             </select></td>
-            <td><input type="text" class="sa-o-target ${cfg.type === 'target' ? '' : 'hidden'}" data-col="${col}" value="${cfg.target || ''}" placeholder="Target" onchange="window.syncObjectiveConfig('${col}', 'sa', 'target')" ${isDisabled ? 'disabled' : ''}></td>
+            <td><input type="text" class="sa-o-target ${cfg.type === 'target' ? '' : 'hidden'}" data-col="${col}" value="${cfg.target ?? ''}" placeholder="Target" onchange="window.syncObjectiveConfig('${col}', 'sa', 'target')" ${isDisabled ? 'disabled' : ''}></td>
             <td><input type="number" class="sa-o-importance" data-col="${col}" value="${cfg.importance}" onchange="window.syncObjectiveConfig('${col}', 'sa', 'importance')" ${isDisabled ? 'disabled' : ''}></td>
             <td><input type="checkbox" class="sa-o-include" data-col="${col}" ${cfg.included ? 'checked' : ''} onchange="window.syncObjectiveConfig('${col}', 'sa', 'include')"> Include</td>
         </tr>`;
@@ -212,6 +213,7 @@ export async function runSA() {
     }
 
     const tweaks = {
+        score_reference: requestScoreReference(objectives),
         model: document.getElementById('sa-model-select').value,
         params: {
             n_estimators: document.getElementById('sa-rf-trees').value,
@@ -360,7 +362,15 @@ export function renderSAResults(result) {
     catContainer.innerHTML = '';
     catControls.innerHTML  = '';
 
+    // Analysis uses fractions. Keep the plot, exported CSV and HTML report in percent.
     const interactions = result.cat_interactions;
+    for (const objectives of Object.values(interactions)) {
+        for (const grid of Object.values(objectives)) {
+            if (grid.unit === '%') continue;
+            grid.z = grid.z.map(row => row.map(v => Number.isFinite(v) ? v * 100 : null));
+            grid.unit = '%';
+        }
+    }
     const pairs        = Object.keys(interactions);
 
     if (pairs.length > 0) {
@@ -390,8 +400,8 @@ export function renderSAResults(result) {
             try { Plotly.purge(catContainer); } catch(e) {}
             const trace = {
                 z: data.z, x: data.x, y: data.y,
-                type: 'heatmap', colorscale: 'RdBu', zmin: 0, zmax: 1,
-                hovertemplate: `<b>Best Achievement</b><br>${pair.split(' vs ')[1]}: %{x}<br>${pair.split(' vs ')[0]}: %{y}<br>Success Score: %{z:.3f}<extra></extra>`
+                type: 'heatmap', colorscale: 'RdBu', colorbar: { ticksuffix: '%' }, hoverongaps: false,
+                hovertemplate: `<b>Best Achievement</b><br>${pair.split(' vs ')[1]}: %{x}<br>${pair.split(' vs ')[0]}: %{y}<br>Success: %{z:.2f}%<extra></extra>`
             };
             Plotly.newPlot(catContainer, [trace], {
                 title: `Optimal Outcome: ${obj} (Max Success)`,
@@ -767,19 +777,26 @@ export function renderSAResults(result) {
         }
     };
 
+    const ref = result.metadata?.score_reference;
+    const refText = ref?.status === 'ready'
+        ? 'The fixed reference uses ' + ref.baselineRowCount + ' complete experiments across all data. '
+          + (result.extended_obj_names.includes('global_success')
+              ? 'Global Success uses ' + result.metadata.complete_scored_rows + ' complete experiments in this analysis. ' : '')
+          + 'New scores may fall below 0% or exceed 100%.'
+        : ref?.reason || '';
     let relHtml = `
         <div style="margin-bottom: 10px; font-weight: 600; color: var(--accent-color);">
             Active Model: ${document.getElementById('sa-model-select').options[document.getElementById('sa-model-select').selectedIndex].text}
         </div>
         <div style="margin-bottom: 12px; font-size: 0.82rem; color: var(--text-secondary); background: var(--bg-secondary, #f8fafc); border-left: 3px solid var(--accent-color); padding: 8px 12px; border-radius: 4px;">
-            ℹ️ <b>Note:</b> SA R² is the mean of five deterministic held-out validation splits in normalized success space [0–1].
+            ${escapeHtmlAttribute(refText)}<br>SA R² is the mean of five deterministic held-out validation splits on normalized success scores.
             It is intentionally stricter than TransBO's in-sample training-fit R², so the values should not be compared directly.
         </div>
         <table class="setup-table" style="width: 100%; border-collapse: collapse; margin-top: 10px;">
             <thead>
                 <tr style="text-align: left; border-bottom: 2px solid var(--border-color);">
                     <th style="padding: 10px;">Objective</th>
-                    <th style="padding: 10px;">Held-out R² <span title="Mean and variation across five deterministic held-out validation splits in normalized success space [0–1]." style="cursor:help; color:var(--text-secondary); font-size:0.85em;">ⓘ</span></th>
+                    <th style="padding: 10px;">Held-out R² <span title="Mean and variation across five deterministic held-out validation splits on normalized success scores." style="cursor:help; color:var(--text-secondary); font-size:0.85em;">ⓘ</span></th>
                     <th style="padding: 10px;">Status</th>
                     <th style="padding: 10px;">Suggestion</th>
                 </tr>
@@ -876,7 +893,7 @@ export async function runEstimate() {
             mlp_layers: document.getElementById('sa-mlp-layers').value,
             mlp_iter: document.getElementById('sa-mlp-iter').value
         },
-        tweaks: { objective_constraints: objectiveConstraints }
+        tweaks: { objective_constraints: objectiveConstraints, score_reference: requestScoreReference(objList) }
     };
 
     const estimateController = new AbortController();
@@ -901,11 +918,11 @@ export async function runEstimate() {
         const result = completed.result;
 
         let html = '<div style="margin-bottom: 15px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color);">';
-        html += `<b>Global Success Score: <span style="font-size: 1.2rem; color: var(--accent-color);">${result.global_success}%</span></b></div>`;
+        html += `<b>Global Success Score: <span style="font-size: 1.2rem; color: var(--accent-color);">${formatSuccess(result.global_success)}</span></b></div>`;
         html += '<b>Predictions:</b><br>';
         const violationMap = new Map((result.violations || []).map(item => [item.objective, item]));
         for (const obj in result.predictions) {
-            const val  = result.predictions[obj];
+            const val  = result.predictions[obj] ?? 'Unavailable';
             const err  = result.std_errors ? result.std_errors[obj] : null;
             const succ = result.success_scores[obj];
             const violation = violationMap.get(obj);
@@ -915,7 +932,7 @@ export async function runEstimate() {
             const errBadge = (err !== null && err !== undefined) ? `<span style="font-size: 0.85rem; color: var(--text-secondary); margin-left: 4px;">(&plusmn; ${err})</span>` : '';
             html += `<div style="display: flex; justify-content: space-between; align-items: center; margin: 4px 0;">
                         <span><b>${obj}:</b> ${val}${errBadge}${violationBadge}</span>
-                        <span style="color: ${succ > 80 ? '#22c55e' : (succ > 50 ? '#f59e0b' : '#ef4444')}">Success: ${succ}%</span>
+                        <span style="color: ${!Number.isFinite(succ) ? 'var(--text-secondary)' : succ > 80 ? '#22c55e' : (succ > 50 ? '#f59e0b' : '#ef4444')}">Success: ${formatSuccess(succ)}</span>
                      </div>`;
         }
         resultsElement.innerHTML = html;
@@ -972,9 +989,9 @@ function initializeSAReport({ correlation, catInteractions, parcoords, impact, o
                 return;
             }
             const [row, col] = pair.split(' vs ');
-            const trace = { z: data.z, x: data.x, y: data.y, type: 'heatmap', colorscale: 'RdBu', zmin: 0, zmax: 1 };
+            const trace = { z: data.z, x: data.x, y: data.y, type: 'heatmap', colorscale: 'RdBu', colorbar: { ticksuffix: '%' }, hoverongaps: false };
             const layout = {
-                title: 'Optimal Outcome: ' + objective,
+                title: 'Best success (%) for ' + objective,
                 xaxis: { title: col, automargin: true }, yaxis: { title: row, automargin: true },
                 margin: { l: 150, b: 80, t: 50, r: 50 }, height: 500
             };

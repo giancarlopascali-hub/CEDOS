@@ -11,6 +11,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.inspection import permutation_importance
 import shap
 from src.core.bo import infer_decimal_precision
+from src.core.success import prediction_scores, score_reference, success_values
 from src.core.constraints import check_objective_constraints
 
 
@@ -178,69 +179,12 @@ def run_sa(
     shap_background_cap = min(20, original_rows)
 
     X_raw = df_clean[feat_names].copy()
-    Y_raw = df_clean[obj_names].copy()
-
-    # STEP 1 — Goal Transformation → Normalized Success Scores
-    success_data      = {}
-    processed_success = []
-    weights           = []
-
-    for obj in objectives_config:
-        _check_cancel(cancel_event)
-        name = obj['name']
-        w    = float(obj.get('importance', 100))
-        weights.append(w)
-        
-        # Get raw objective values (keep NaNs)
-        raw_y = pd.to_numeric(Y_raw[name], errors='coerce').values
-        
-        if   obj['type'] == 'maximize': transformed = raw_y
-        elif obj['type'] == 'minimize': transformed = -raw_y
-        else:
-            t          = float(obj.get('target', 0))
-            transformed = -np.abs(raw_y - t)
-
-        # Normalize per-objective ignoring NaNs
-        valid_trans = transformed[~np.isnan(transformed)]
-        if len(valid_trans) > 0:
-            s_min, s_max = valid_trans.min(), valid_trans.max()
-            if s_max > s_min:
-                normalized = (transformed - s_min) / (s_max - s_min)
-            else:
-                normalized = np.ones_like(transformed)
-        else:
-            normalized = np.zeros_like(transformed)
-
-        success_data[name] = normalized
-        processed_success.append(normalized)
-
-    # Compute weighted Global Success Index when multiple objectives present
-    if len(processed_success) >= 2:
-        succ_matrix = np.column_stack(processed_success)
-        w_arr       = np.array(weights)
-        
-        global_success = []
-        for row_idx in range(succ_matrix.shape[0]):
-            row_vals = succ_matrix[row_idx]
-            nan_mask = np.isnan(row_vals)
-            
-            valid_vals = row_vals[~nan_mask]
-            valid_weights = w_arr[~nan_mask]
-            
-            if len(valid_vals) > 0 and np.sum(valid_weights) > 0:
-                g_succ = np.average(valid_vals, weights=valid_weights)
-            elif len(valid_vals) > 0:
-                g_succ = np.mean(valid_vals)
-            else:
-                g_succ = 0.0
-            global_success.append(g_succ)
-            
-        success_data['global_success'] = np.array(global_success)
-    else:
-        global_success = None
-
-    Y_success         = pd.DataFrame(success_data)
-    extended_obj_names = list(success_data.keys())
+    # Use the full dataset reference before feature filtering. Each model
+    # below selects its own measured rows, including the complete-case index.
+    _check_cancel(cancel_event)
+    reference = score_reference(df, objectives_config, tweaks)
+    Y_success = success_values(df_clean, objectives_config, reference)
+    extended_obj_names = list(Y_success.columns)
     _report_progress(progress_callback, 'Computing correlations and encoding features', 20)
     _check_cancel(cancel_event)
 
@@ -544,7 +488,7 @@ def run_sa(
             cat_interactions[pair_key] = {}
             for obj in extended_obj_names:
                 combo_df = pd.concat([df_clean[[f1, f2]], Y_success[[obj]]], axis=1)
-                pivot    = combo_df.groupby([f1, f2])[obj].max().unstack().fillna(0)
+                pivot    = combo_df.groupby([f1, f2])[obj].max().unstack()
                 cat_interactions[pair_key][obj] = {
                     'z': pivot.values.tolist(),
                     'x': pivot.columns.tolist(),
@@ -563,6 +507,9 @@ def run_sa(
 
     metadata = {
         'original_rows': original_rows,
+        'score_reference': reference,
+        'complete_scored_rows': int(Y_success['global_success'].notna().sum())
+            if 'global_success' in Y_success else 0,
         'shap_background_rows': min(original_rows, shap_background_cap),
         'shap_nsamples': shap_nsamples,
         'shap_approximated': bool(model_name == 'mlp' and original_rows > 250),
@@ -606,10 +553,9 @@ def estimate_sa(
     encoded_cols   = X_train_encoded.columns
     X_train        = X_train_encoded.fillna(0).astype(float)
 
-    for o in obj_names:
-        if df_clean[o].dtype == object or str(df_clean[o].dtype) in ['string', 'category']:
-            df_clean[o] = df_clean[o].astype(str).astype('category').cat.codes
-    Y = df_clean[obj_names].apply(pd.to_numeric, errors='coerce').astype(float) # Keep NaNs
+    # A blank cell can give a numeric column object dtype. Category codes
+    # would silently turn real measurements and blanks into different numbers.
+    Y = df_clean[obj_names].apply(pd.to_numeric, errors='coerce').astype(float)
 
     # Keep interactive estimation bounded on hosted CPU deployments.  Sampling
     # is deterministic and stratified by the first available objective.
@@ -651,8 +597,8 @@ def estimate_sa(
         y_tr_obj = y_obj[valid_mask]
 
         if len(y_tr_obj) == 0:
-            predictions[obj] = 0.0
-            std_errors[obj]  = 0.0
+            predictions[obj] = None
+            std_errors[obj]  = None
             continue
 
         if model_name == 'random_forest':
@@ -710,76 +656,14 @@ def estimate_sa(
         predictions[obj] = round(float(pred), prec)
         std_errors[obj]  = round(float(std_err), prec + 2)
 
-    # Compute Success Scores
-    success_feedback  = {}
-    processed_success = []
-    weights           = []
-
-    for obj in objectives_config:
-        name = obj['name']
-        val  = predictions[name]
-        w    = float(obj.get('importance', 100))
-        weights.append(w)
-
-        if   obj['type'] == 'maximize': s = val
-        elif obj['type'] == 'minimize': s = -val
-        else:
-            t = float(obj.get('target', 0))
-            s = -abs(val - t)
-
-        train_raw = Y[name].values
-        valid_train = train_raw[~np.isnan(train_raw)]
-        
-        if len(valid_train) == 0:
-            success_feedback[name] = 0.0
-            processed_success.append(np.nan)
-            continue
-
-        if   obj['type'] == 'maximize': train_s = valid_train
-        elif obj['type'] == 'minimize': train_s = -valid_train
-        else:               train_s = -np.abs(valid_train - float(obj.get('target', 0)))
-
-        s_min, s_max = train_s.min(), train_s.max()
-        norm_s = (s - s_min) / (s_max - s_min) if s_max > s_min else 1.0
-
-        success_feedback[name] = round(float(norm_s * 100), 1)
-        processed_success.append(norm_s)
-
+    success_feedback, global_score = prediction_scores(df, objectives_config, predictions, tweaks)
     _, violations = check_objective_constraints(
         predictions, (tweaks or {}).get('objective_constraints', [])
     )
-    violated_objectives = {item['objective'] for item in violations}
-    for objective_name in violated_objectives:
-        if objective_name in success_feedback:
-            success_feedback[objective_name] = 0.0
-
-    processed_success = [
-        float(success_feedback.get(obj['name'], 0.0)) / 100.0
-        for obj in objectives_config
-    ]
-
-    # Calculate global success with dynamic renormalization of weights
-    if processed_success:
-        succ_arr = np.array(processed_success)
-        w_arr = np.array(weights)
-        nan_mask = np.isnan(succ_arr)
-        
-        valid_succ = succ_arr[~nan_mask]
-        valid_weights = w_arr[~nan_mask]
-        
-        if len(valid_succ) > 0 and np.sum(valid_weights) > 0:
-            global_score = np.average(valid_succ, weights=valid_weights)
-        elif len(valid_succ) > 0:
-            global_score = np.mean(valid_succ)
-        else:
-            global_score = 0.0
-    else:
-        global_score = 0
-
     return (
         predictions,
         std_errors,
         success_feedback,
-        round(float(global_score * 100), 1),
+        global_score,
         violations,
     )

@@ -1,10 +1,9 @@
 import {
     buildObjectiveTrendTraces, buildGlobalSuccessTrendTraces, getTrendObjectives,
-    createGlobalSuccessReference, globalSuccessReferenceKey
+    scoreReference, clearScoreReference
 } from './objective_trend.js';
 import { exportCsvRows } from '../utils.js';
 
-let reference = null;
 const views = new Map();
 
 function viewState(module) {
@@ -27,7 +26,7 @@ export function initObjectiveTrendViews() {
     document.addEventListener('cedos:invalidated', invalidateRequests);
     document.addEventListener('cedos:dataset-changed', event => {
         if (['Dataset uploaded', 'Dataset cleared'].includes(event.detail?.reason)) {
-            reference = null;
+            clearScoreReference();
             for (const state of views.values()) {
                 state.selection = null;
                 state.objectiveSet = null;
@@ -93,7 +92,7 @@ function option(value, label) {
     return item;
 }
 
-function updateReferenceDetails(module, isGlobal) {
+function updateReferenceDetails(module, isGlobal, reference) {
     const details = document.getElementById(`${module}-trend-reference-details`);
     const reset = document.getElementById(`${module}-trend-reference-reset`);
     details.hidden = !isGlobal;
@@ -109,8 +108,8 @@ function updateReferenceDetails(module, isGlobal) {
     explanation.textContent = `Reference fixed from ${reference.baselineRowCount} complete experiments across All data. `
         + '0% is the reference worst and 100% combines the reference best for each objective (or its exact target). '
         + 'New results can exceed 100% or fall below 0%. This is a weighted performance index, not a probability or an Objective Constraint check. '
-        + 'Changing the plotted scope does not change these bounds. A new dataset, changed goals, or Reset score reference sets new bounds; '
-        + 'changing importance recalculates the scores with the same bounds.';
+        + 'These bounds also apply to the estimators, SA and Auto. A new dataset, changed goals or Reset score reference sets new bounds. '
+        + 'Changing importance recalculates the scores with the same bounds.';
     content.appendChild(explanation);
     const list = document.createElement('ul');
     for (const objective of reference.objectives) {
@@ -155,8 +154,20 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
         controls.dataset.trendInitialized = 'true';
         select.addEventListener('change', () => { state.selection = select.value; state.render(); });
         document.getElementById(`${module}-trend-reference-reset`).addEventListener('click', () => {
-            reference = null;
+            if (!window.cedos?.canEditDataset()) {
+                window.cedos?.showLockNotice('Wait for the current job or campaign to finish before resetting Global Success.');
+                return;
+            }
+            clearScoreReference();
+            // Previous scores are obsolete. Keep the proposals and the raw data.
+            window.lastSAResult = null;
+            document.getElementById('sa-results-container')?.classList.add('hidden');
+            for (const id of ['bo-estimate-results', 'tbo-estimate-results', 'sa-estimate-results',
+                'bo-performance-info', 'tbo-validation-container']) {
+                document.getElementById(id)?.replaceChildren();
+            }
             state.render();
+            document.dispatchEvent(new CustomEvent('cedos:score-reference-reset'));
         });
         const scope = document.getElementById(`${module}-trend-scope-select`);
         scope?.addEventListener('change', () => { state.scope = scope.value; state.render(); });
@@ -174,11 +185,8 @@ export async function renderObjectiveTrend({ module, makeScopePayload } = {}) {
     objectives.forEach(objective => select.appendChild(option(`objective:${objective.name}`, objective.name)));
     select.value = state.selection;
     const isGlobal = state.selection === 'global';
-    const key = globalSuccessReferenceKey(columns, roles, configs);
-    if (!reference || reference.signature !== key || reference.status !== 'ready') {
-        reference = createGlobalSuccessReference(columns, data, roles, configs);
-    }
-    updateReferenceDetails(module, isGlobal);
+    const reference = scoreReference(data, columns, objectives);
+    updateReferenceDetails(module, isGlobal, reference);
     if (!data.length || !objectives.length) {
         info.textContent = '';
         message(plot, !data.length ? 'No data loaded to display trend.' : 'No included objectives to display trend.');

@@ -2,11 +2,9 @@
   "product_root": ".",
   "shared_exact": [
     "src/core/__init__.py",
-    "src/core/bo.py",
     "src/core/bo_policy.py",
     "src/core/bo_sampling.py",
     "src/core/doe.py",
-    "src/core/sa.py",
     "src/core/constraints.py",
     "src/core/setup_csv.py",
     "src/core/feasibility.py",
@@ -25,6 +23,8 @@
   ],
   "shared_with_extensions": [
     "app.py",
+    "src/core/bo.py",
+    "src/core/sa.py",
     "src/api/routes.py",
     "static/js/modules/setup_csv.js",
     "static/js/main.js",
@@ -46,6 +46,7 @@
   ],
   "product_owned": [
     "src/core/prior_utils.py",
+    "src/core/success.py",
     "src/core/transfer_bo.py",
     "static/js/modules/tbo.js",
     "tests/test_categorical_domain_edits.py",
@@ -57,11 +58,9 @@
   ],
   "expected_sha256": {
     "src/core/__init__.py": "60893674ff73c11e45f59726953cd8c557186814a0339af13df3da4d5791c951",
-    "src/core/bo.py": "25a468203cf190e753db4be886cd4590c29e34f33f05293309786ecbf739104d",
     "src/core/bo_policy.py": "b2ab7b8d4b233c76b42e28f6b30306f46139b354ba7492e73aaf7c589dc9eb30",
     "src/core/bo_sampling.py": "81003533b43aab11ae4c33bc456b3e6603a145ee036f9a1b9be82c81fe60a81d",
     "src/core/doe.py": "e034d9a17312ab670140ee92c914378de6d941fc5a3547929d8c6e3ab55ec8a4",
-    "src/core/sa.py": "c4a0eeb20e3afff382d9dd9c225f40cb5d527243d0426b000d968345e5886f6b",
     "src/core/constraints.py": "47a6de9baed14ed4e82dbe4e8b28589fd3abd0715e9c2c96cc7301f0cdff328d",
     "src/core/setup_csv.py": "c480df0b2be787e78e2415b0b79df746050ec917838b7a4422d7d971a67a17e5",
     "src/core/feasibility.py": "1eaf834322bbf104d505c796449497453cfcb909c2dbe40cf47eeb7811da20e0",

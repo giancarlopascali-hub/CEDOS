@@ -1,5 +1,7 @@
 /** Ordered Auto proposal rows and stable, measured-result scoring. */
 
+import { globalScorer, formatSuccess } from './objective_trend.js';
+
 export function newCampaignId() {
     return globalThis.crypto?.randomUUID?.()
         || `cedos-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -114,76 +116,33 @@ export function removePendingProposalRows(dataset, pending) {
     });
 }
 
-export function scoreReference(dataset, columns, objectives) {
-    const reference = {};
-    for (const objective of objectives) {
-        const index = columns.indexOf(objective.name);
-        const values = index < 0 ? [] : dataset
-            .map(row => row[index])
-            .filter(value => value !== '' && value !== null && value !== undefined)
-            .map(Number).filter(Number.isFinite);
-        const min = values.length ? Math.min(...values) : 0;
-        const max = values.length ? Math.max(...values) : 0;
-        const target = Number(objective.target);
-        const spread = max - min;
-        const scale = objective.type === 'target'
-            ? Math.max(1, ...values.map(value => Math.abs(value - target)))
-            : Math.max(1, spread);
-        reference[objective.name] = { min, max, scale };
-    }
-    return reference;
-}
-
-function completeObjectiveValues(row, columns, objectives) {
-    const values = [];
-    for (const objective of objectives) {
-        const raw = row[columns.indexOf(objective.name)];
-        if (raw === '' || raw === null || raw === undefined) return null;
-        const number = Number(raw);
-        if (!Number.isFinite(number)) return null;
-        values.push(number);
-    }
-    return values;
-}
-
 export function bestMeasuredScore(dataset, columns, objectives, reference) {
-    if (!objectives.length) return { score: null, display: '—', label: 'Best Result' };
-    const weights = objectives.map(objective => Math.max(0, Number(objective.importance) || 0));
-    const weightTotal = weights.reduce((sum, weight) => sum + weight, 0) || objectives.length;
-    let bestScore = -Infinity;
-    let bestValues = null;
-    for (const row of dataset || []) {
-        const values = completeObjectiveValues(row, columns, objectives);
-        if (!values) continue;
-        let score = 0;
-        values.forEach((number, index) => {
-            const objective = objectives[index];
-            const ref = reference[objective.name] || { min: 0, max: 0, scale: 1 };
-            const weight = weights.reduce((sum, value) => sum + value, 0)
-                ? weights[index] : 1;
-            let utility;
-            if (objective.type === 'minimize') utility = (ref.max - number) / ref.scale;
-            else if (objective.type === 'target') utility = 1 - Math.abs(number - Number(objective.target)) / ref.scale;
-            else utility = (number - ref.min) / ref.scale;
-            score += utility * weight / weightTotal;
-        });
-        if (score > bestScore) {
-            bestScore = score;
-            bestValues = values;
+    const empty = { score: null, display: '—', label: 'Best Result' };
+    if (!objectives.length) return empty;
+    // A single directional objective is displayed in its experimental units.
+    if (objectives.length === 1 && objectives[0].type !== 'target') {
+        const obj = objectives[0], index = columns.indexOf(obj.name);
+        const sign = obj.type === 'minimize' ? -1 : 1;
+        let best = -Infinity;
+        for (const row of dataset) {
+            const raw = row[index];
+            if (raw == null || typeof raw === 'boolean' || String(raw).trim() === '') continue;
+            const value = Number(raw);
+            if (Number.isFinite(value)) best = Math.max(best, sign * value);
+        }
+        return Number.isFinite(best)
+            ? { ...empty, score: best, display: (sign * best).toFixed(3) } : empty;
+    }
+    const scoreRow = globalScorer(columns, objectives, reference);
+    const label = objectives.length === 1 ? 'Best target match' : 'Best Global Success';
+    let best = null;
+    if (scoreRow) {
+        for (const row of dataset) {
+            const score = scoreRow(row);
+            if (score !== null && (best === null || score > best)) best = score;
         }
     }
-    if (!bestValues) return { score: null, display: '—', label: 'Best Result' };
-    if (objectives.length === 1 && objectives[0].type !== 'target') {
-        return { score: bestScore, display: bestValues[0].toFixed(3), label: 'Best Result' };
-    }
-    if (objectives.every(objective => objective.type === 'target')) {
-        return {
-            score: bestScore,
-            display: `${(bestScore * 100).toFixed(1)}%`,
-            label: 'Best target match'
-        };
-    }
-    return { score: bestScore, display: bestScore.toFixed(3), label: 'Best weighted score' };
+    return { label, score: best, display: best === null ? '—' : formatSuccess(best * 100) };
 }
 
 /** Called once after each identified, fully merged optimizer batch. */
@@ -195,7 +154,7 @@ export function evaluateMeasuredStop(campaign, measuredScore, now = Date.now(), 
     if (improved) {
         campaign.bestScore = measuredScore;
         campaign.noImprovementCount = 0;
-    } else if (scorable) {
+    } else if (scorable && measuredScore !== null) {
         campaign.noImprovementCount += 1;
     }
     const limit = Number(condition.value);

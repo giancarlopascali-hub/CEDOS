@@ -6,7 +6,7 @@ import { runDoE, renderDoEResults, rebalanceDoEDOM, attachDeleteEvents } from '.
 import { abortBO, renderBOSetup, runBO, runBOEstimate, renderBOVisualization, renderTrendPlot, renderParetoPlot, updateAcqSelectForMultiObj } from './modules/bo.js';
 import { renderSASetup, runSA, runEstimate, exportSAReport, abortSA } from './modules/sa.js';
 import { updateAllConstraintsDropdowns } from './modules/constraints.js';
-import { initSetupCSV } from './modules/setup_csv.js';
+import { initSetupCSV, doeObjectiveSettings } from './modules/setup_csv.js';
 import { renderTBOSetup, runTransferBO, runTransferBOEstimate, renderTBOVisualization, stopTBOSurfaceRefresh, initTBOButtons, resetTBOState, invalidateTBOResults } from './modules/tbo.js';
 import { initAutoModule, returnToAutoSetup } from './modules/auto.js';
 
@@ -692,9 +692,10 @@ function initButtons() {
                 window.saFeatureConfigs[f.name] = { type: f.type, included: true };
             }
         });
-        window.currentDoEObjectives.forEach(o => {
+        const goals = doeObjectiveSettings();
+        window.currentDoEObjectives.forEach((o, index) => {
             if (window.currentColumns.includes(o.name) && !window.objectiveConfigs[o.name]) {
-                window.objectiveConfigs[o.name] = { name: o.name, type: 'maximize', target: '', importance: (100/objs.length).toFixed(1), included: true };
+                window.objectiveConfigs[o.name] = { ...goals[index], name: o.name };
             }
         });
 

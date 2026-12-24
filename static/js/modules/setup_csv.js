@@ -20,6 +20,16 @@ function field(row, selector) {
     return row.querySelector(selector)?.value ?? '';
 }
 
+export function doeObjectiveSettings() {
+    return rows('#doe-objectives-list tr').map(row => ({
+        name: field(row, '.doe-o-name').trim(),
+        type: field(row, '.doe-o-type'),
+        target: field(row, '.doe-o-target'),
+        importance: field(row, '.doe-o-importance'),
+        included: true,
+    }));
+}
+
 function featureConstraints(module) {
     if (module === 'sa') return { numerical: [], disallowed: [] };
     const numerical = rows(`#${module}-numerical-constraints-list .constraint-row`)
@@ -58,13 +68,7 @@ export function collectSetup(module) {
             range: field(row, '.doe-f-range'),
             included: true,
         }));
-        objectives = rows('#doe-objectives-list tr').map(row => ({
-            name: field(row, '.doe-o-name'),
-            type: field(row, '.doe-o-type'),
-            target: field(row, '.doe-o-target'),
-            importance: field(row, '.doe-o-importance'),
-            included: true,
-        }));
+        objectives = doeObjectiveSettings();
     } else if (module === 'tbo') {
         features = rows('#tbo-features-list tr').filter(row => row.querySelector('.tbo-feat-type')).map(row => ({
             name: row.querySelector('.tbo-feat-type').dataset.col,

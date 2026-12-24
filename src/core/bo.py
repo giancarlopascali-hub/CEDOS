@@ -28,6 +28,7 @@ from botorch.optim.optimize import optimize_acqf
 from botorch.utils.sampling import draw_sobol_samples
 from botorch.sampling.normal import SobolQMCNormalSampler
 
+from src.core.success import prediction_scores, score_reference, success_values
 from src.core.constraints import (
     CONSTRAINT_TOLERANCE,
     check_constraints,
@@ -1499,21 +1500,19 @@ def run_bo_optimization(
                 values, objective["name"]
             )
         if len(objectives_config) > 1:
-            filled = train_y.detach().cpu().numpy().copy()
-            for objective_index in range(filled.shape[1]):
-                column = filled[:, objective_index]
-                finite = column[np.isfinite(column)]
-                replacement = finite.min() if finite.size else 0.0
-                column[~np.isfinite(column)] = replacement
-            minima = filled.min(axis=0)
-            maxima = filled.max(axis=0)
-            normalized = (filled - minima) / (maxima - minima + 1e-9)
-            global_values = np.average(
-                normalized, axis=1, weights=np.asarray(normalized_weights)
-            )
-            performance_results["global_success"] = validation_score(
-                global_values, "global success"
-            )
+            # Score held-out outcomes in the same units as the trend, after
+            # suggestions have been chosen. Missing outcomes stay unmeasured.
+            reference = score_reference(df, objectives_config, tweaks)
+            if reference["status"] == "ready":
+                values = success_values(df_clean, objectives_config, reference)["global_success"]
+                if values.dropna().nunique() > 1:
+                    validation = validation_score(values.to_numpy(), "global success")
+                else:
+                    validation = {"r2": None, "status": "Unavailable",
+                                  "message": "Global Success needs variation across complete experiments."}
+            else:
+                validation = {"r2": None, "status": "Unavailable", "message": reference["reason"]}
+            performance_results["global_success"] = validation
         diagnostics["compute_performance_completed"] = all(
             result.get("r2") is not None
             for result in performance_results.values()
@@ -1635,9 +1634,7 @@ def run_bo_estimation(df, input_values, features_config, objectives_config, twea
 
     # Build Objective Matrix (Y) in optimization-transformed space
     train_y_list = []
-    weights_list = []
     for obj in objectives_config:
-        weights_list.append(float(obj.get('importance', 1)))
         vals = pd.to_numeric(df_clean[obj['name']], errors='coerce').values
         if   obj['type'] == 'minimize': train_y_list.append(-vals)
         elif obj['type'] == 'maximize': train_y_list.append(vals)
@@ -1738,57 +1735,11 @@ def run_bo_estimation(df, input_values, features_config, objectives_config, twea
             raw_predictions[name] = round(float(pred_raw), prec)
             raw_std_errors[name]  = round(float(std_raw), prec + 2)
 
-    # Compute Per-Objective and Global Success Scores (0-100%)
-    success_scores    = {}
-    processed_success = []
-
-    for idx, obj in enumerate(objectives_config):
-        name        = obj['name']
-        val         = raw_predictions[name]
-        train_vals  = pd.to_numeric(df_clean[name], errors='coerce').values
-        
-        # Clean training values for scoring bounds
-        valid_train = train_vals[~np.isnan(train_vals)]
-        if len(valid_train) == 0:
-            success_scores[name] = 0.0
-            continue
-
-        if   obj['type'] == 'maximize': s = val;       t_s = valid_train
-        elif obj['type'] == 'minimize': s = -val;      t_s = -valid_train
-        else:
-            target = float(obj.get('target', 0))
-            s = -abs(val - target)
-            t_s = -np.abs(valid_train - target)
-
-        s_min, s_max = t_s.min(), t_s.max()
-        norm_s = (s - s_min) / (s_max - s_min + 1e-9) if s_max > s_min else 1.0
-        success_scores[name] = round(float(np.clip(norm_s, 0, 1) * 100), 1)
-        processed_success.append(np.clip(norm_s, 0, 1))
-
+    success_scores, global_score = prediction_scores(df, objectives_config, raw_predictions, tweaks)
     _, violations = check_objective_constraints(
         raw_predictions, tweaks.get('objective_constraints', [])
     )
-    violated_objectives = {item['objective'] for item in violations}
-    for objective_name in violated_objectives:
-        if objective_name in success_scores:
-            success_scores[objective_name] = 0.0
-
-    weighted_scores = [
-        float(success_scores.get(obj['name'], 0.0)) / 100.0
-        for obj in objectives_config
-    ]
-    global_score = (
-        np.average(weighted_scores, weights=weights_list)
-        if weighted_scores else 0.0
-    )
-
-    return (
-        raw_predictions,
-        raw_std_errors,
-        success_scores,
-        round(float(global_score * 100), 1),
-        violations,
-    )
+    return raw_predictions, raw_std_errors, success_scores, global_score, violations
 
 
 def run_bo_surface(

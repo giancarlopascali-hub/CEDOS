@@ -90,37 +90,89 @@ export function createGlobalSuccessReference(columns, data, roles, configs = {})
     return { status: 'ready', reason: '', baselineRowCount, signature, objectives: referenceObjectives };
 }
 
-/** Score real, complete experiments against a caller-owned, frozen reference. */
-export function buildGlobalSuccessTrendTraces(columns, data, roles, configs, reference, { rowIndices } = {}) {
+// One reference per loaded dataset and set of objective goals. Retain bounds
+// on row additions, scope switches and importance changes, including in Auto.
+let sharedReference = null;
+
+export function clearScoreReference() {
+    sharedReference = null;
+}
+
+function objectiveSetup(objectives) {
+    return {
+        roles: Object.fromEntries(objectives.map(o => [o.name, 'objective'])),
+        configs: Object.fromEntries(objectives.map(o => [o.name, o]))
+    };
+}
+
+export function scoreReference(dataset, columns, objectives) {
+    const { roles, configs } = objectiveSetup(objectives);
+    const key = globalSuccessReferenceKey(columns, roles, configs);
+    if (sharedReference?.signature !== key || sharedReference.status !== 'ready') {
+        sharedReference = createGlobalSuccessReference(columns, dataset, roles, configs);
+    }
+    return sharedReference;
+}
+
+// Send only the frozen bounds. Importance always comes from the live setup.
+export function requestScoreReference(objectives, win = window) {
+    const ref = scoreReference(win.currentData, win.currentColumns, objectives);
+    if (ref.status !== 'ready') return null;
+    return {
+        status: 'ready', baselineRowCount: ref.baselineRowCount,
+        objectives: objectives.map(({ name }) => {
+            const { type, target, worst, best } = ref.objectives.find(o => o.name === name);
+            return { name, type, target, worst, best };
+        })
+    };
+}
+
+export function formatSuccess(value) {
+    return Number.isFinite(value) ? value.toFixed(2) + '%' : 'Unavailable';
+}
+
+// The same fractional score drives the trend and Auto's stopping decisions.
+export function globalScorer(columns, selected, reference) {
+    const { roles, configs } = objectiveSetup(selected);
     if (reference?.status !== 'ready'
-        || reference.signature !== globalSuccessReferenceKey(columns, roles, configs)) return [];
+        || reference.signature !== globalSuccessReferenceKey(columns, roles, configs)) return null;
     const objectives = getTrendObjectives(columns, roles, configs);
-    if (!objectives.length || reference.objectives.length !== objectives.length) return [];
+    if (!objectives.length || reference.objectives.length !== objectives.length) return null;
     const references = objectives.map(objective => reference.objectives.find(entry => entry.name === objective.name));
     if (references.some(entry => !entry || !Number.isFinite(entry.worst)
-        || !Number.isFinite(entry.span) || entry.span <= 0)) return [];
+        || !Number.isFinite(entry.span) || entry.span <= 0)) return null;
     const indices = objectives.map(objective => columns.indexOf(objective.name));
-    const selected = selectedRows(rowIndices);
     // Scale before summing to prevent overflow from otherwise finite weights.
     const largestWeight = Math.max(...objectives.map(objective => objective.importance));
     const weights = largestWeight > 0
         ? objectives.map(objective => objective.importance / largestWeight)
         : objectives.map(() => 1);
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
-    const x = [], scores = [], best = [], observedRows = [], bestRows = [];
-    let incumbent = -Infinity;
-    let incumbentRow = null;
-    data.forEach((row, rowIndex) => {
-        if (selected && !selected.has(rowIndex)) return;
+    return row => {
         const values = completeValues(row, indices);
-        if (!values) return;
+        if (!values) return null;
         let score = 0;
         for (let index = 0; index < objectives.length; index++) {
             const utility = objectiveUtility(values[index], objectives[index]);
             score += ((utility - references[index].worst) / references[index].span)
                 * weights[index] / totalWeight;
         }
-        score *= 100;
+        return Number.isFinite(score) ? score : null;
+    };
+}
+
+export function buildGlobalSuccessTrendTraces(columns, data, roles, configs, reference, { rowIndices } = {}) {
+    const scoreRow = globalScorer(columns, getTrendObjectives(columns, roles, configs), reference);
+    if (!scoreRow) return [];
+    const selected = selectedRows(rowIndices);
+    const x = [], scores = [], best = [], observedRows = [], bestRows = [];
+    let incumbent = -Infinity;
+    let incumbentRow = null;
+    data.forEach((row, rowIndex) => {
+        if (selected && !selected.has(rowIndex)) return;
+        const fraction = scoreRow(row);
+        if (fraction === null) return;
+        const score = fraction * 100;
         if (!Number.isFinite(score)) return;
         x.push(rowIndex + 1);
         scores.push(score);

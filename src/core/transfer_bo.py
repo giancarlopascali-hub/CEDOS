@@ -46,6 +46,7 @@ from botorch.optim import optimize_acqf, optimize_acqf_discrete
 from botorch.utils.sampling import draw_sobol_samples
 from botorch.sampling.normal import SobolQMCNormalSampler
 
+from src.core.success import prediction_scores
 from src.core.constraints import (
     check_constraints,
     check_objective_constraints,
@@ -1243,42 +1244,9 @@ def run_transfer_bo_estimation(
     _, violations = check_objective_constraints(
         predictions, tweaks.get('objective_constraints', [])
     )
-    violated_objectives = {item['objective'] for item in violations}
-    scores = []
-    weights = []
-    for obj in objectives_config:
-        name = obj['name']
-        value = predictions[name]
-        train_values = pd.to_numeric(df_clean[name], errors='coerce').dropna().values
-        if len(train_values) == 0:
-            score = 0.0
-        else:
-            objective_type = obj.get('type', 'maximize')
-            if objective_type == 'minimize':
-                scored_value = -value
-                scored_train = -train_values
-            elif objective_type == 'target':
-                target = float(obj.get('target', 0) or 0)
-                scored_value = -abs(value - target)
-                scored_train = -np.abs(train_values - target)
-            else:
-                scored_value = value
-                scored_train = train_values
-            minimum, maximum = scored_train.min(), scored_train.max()
-            normalized = (
-                (scored_value - minimum) / (maximum - minimum)
-                if maximum > minimum else 1.0
-            )
-            score = float(np.clip(normalized, 0.0, 1.0) * 100.0)
-        if name in violated_objectives:
-            score = 0.0
-        results[name]['success'] = round(score, 1)
-        scores.append(score / 100.0)
-        weights.append(float(obj.get('importance', 1) or 1))
-
-    global_score = (
-        float(np.average(scores, weights=weights)) * 100.0 if scores else 0.0
-    )
+    scores, global_score = prediction_scores(df, objectives_config, predictions, tweaks)
+    for name, score in scores.items():
+        results[name]['success'] = score
     workload = {
         'requested_gp_rows': requested_max_rows,
         'model_rows_used': int(model_x.shape[0]),
@@ -1289,7 +1257,7 @@ def run_transfer_bo_estimation(
         'reused_training_rows': reused_training_rows,
         'training_row_indices': [int(df_clean.index[index]) for index in model_indices],
     }
-    return results, round(global_score, 1), violations, workload
+    return results, global_score, violations, workload
 
 
 def run_transfer_bo_surface(

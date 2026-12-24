@@ -1,3 +1,4 @@
+import { requestScoreReference, formatSuccess } from './objective_trend.js';
 // TransEDOS - Transfer Learning Bayesian Optimization (TransBO) Module
 // ======================================================================
 // Manages the 4-tab interface (Features, Prior Targets, Objectives, Tweaks),
@@ -1448,6 +1449,7 @@ export async function runTransferBO() {
     });
 
     const tweaksPayload = {
+        score_reference: requestScoreReference(objectivesPayload),
         batch_size: parseInt(document.getElementById('tbo-batch-size')?.value || '1'),
         kernel: document.getElementById('tbo-kernel-select')?.value || 'matern52',
         acq_type: objectiveCols.length > 1 ? 'EI' : document.getElementById('tbo-acq-select').value,
@@ -2083,8 +2085,8 @@ export async function runTransferBOEstimate() {
     const objectivesPayload = objectiveCols.map(c => ({
         name: c,
         type: window.objectiveConfigs[c]?.type || 'maximize',
-        target: window.objectiveConfigs[c]?.target || '',
-        importance: window.objectiveConfigs[c]?.importance || 1
+        target: window.objectiveConfigs[c]?.target ?? '',
+        importance: window.objectiveConfigs[c]?.importance ?? 100
     }));
     const priorsPayload = buildPriorPayload(priorCols).map(prior => ({
         ...prior,
@@ -2093,6 +2095,7 @@ export async function runTransferBOEstimate() {
             : prior.target_value
     }));
     const tweaksPayload = {
+        score_reference: requestScoreReference(objectivesPayload),
         kernel: document.getElementById('tbo-kernel-select')?.value || 'matern52',
         max_gp_rows: parseInt(document.getElementById('tbo-prior-cap-slider')?.value || '3'),
         allow_reduced_row_recovery: document.getElementById('tbo-reduced-row-recovery-toggle')?.checked || false,
@@ -2186,7 +2189,7 @@ export async function runTransferBOEstimate() {
                 ? `<div style="margin-bottom:0.8rem;color:#166534;font-size:0.82rem;">Using the same ${workload.model_rows_used} exact GP training rows as the completed optimization.</div>`
                 : '';
             resultsBox.innerHTML = `
-                <div style="margin-bottom:0.8rem;font-weight:700;">Estimated Global Success: <span style="color:#7c3aed;">${formatResultNumber(data.global_success, undefined, '%')}</span></div>
+                <div style="margin-bottom:0.8rem;font-weight:700;">Estimated Global Success: <span style="color:#7c3aed;">${formatSuccess(data.global_success)}</span></div>
                 ${workloadNotice}
                 ${recoveryNotice}
                 ${reusedRowsNotice}
@@ -2203,7 +2206,7 @@ export async function runTransferBOEstimate() {
                             <div style="font-size: 1.4rem; font-weight: 700; color: #7c3aed; margin-top: 0.25rem;">
                                 ${formatResultNumber(vals?.mean)} <span style="font-size: 0.9rem; font-weight: normal; color: #94a3b8;">± ${formatResultNumber(vals?.std)}</span>
                             </div>
-                            <div style="font-size:0.85rem;margin-top:0.35rem;color:${successColor};">Success: ${formatResultNumber(success, undefined, '%')}</div>
+                            <div style="font-size:0.85rem;margin-top:0.35rem;color:${successColor};">Success: ${formatSuccess(success)}</div>
                             ${violation ? `<div title="Predicted ${violation.predicted ?? 'N/A'} violates ${violation.operator} ${violation.limit}" style="margin-top:0.35rem;color:#b91c1c;font-weight:700;">🚫 Violated: ${violation.operator} ${violation.limit}</div>` : ''}
                         </div>
                     `;}).join('')}

@@ -185,6 +185,9 @@ def check_global_and_auto(page):
     extended = expected + [global_score([1000,-1000,0])]
     wait_series(page,"bo",GLOBAL,RAW_X+[10],extended)
     assert extended[-1] > 100
+    auto = page.evaluate("window.getBestScoreAndLabel()")
+    assert abs(auto["score"] * 100 - extended[-1]) < 1e-7
+    assert auto["display"] == f"{extended[-1]:.2f}%"
     exported = download_trend(page, "bo")
     observed = [row for row in exported if row["Series"] == "observed"]
     assert abs(float(observed[-1]["Value"]) - extended[-1]) < 1e-7
@@ -212,6 +215,7 @@ def check_global_and_auto(page):
         return t && Math.abs(t.y[t.y.length-1] - 100) < 1e-7;
     }""",arg=plot_id("bo"))
     assert page.locator("#bo-trend-reference-details").text_content() != reference_text
+    assert page.evaluate("window.getBestScoreAndLabel().display") == "100.00%"
 
 
 def check_transbo_scope(page):

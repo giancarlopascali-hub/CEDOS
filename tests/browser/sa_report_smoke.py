@@ -109,7 +109,7 @@ def main():
             assert download_rows(page, '#sa-corr-csv-btn') == correlation
             page.locator('#sa-cat-pair-select').select_option('Y vs Z')
             page.locator('#sa-cat-obj-select').select_option('Selectivity')
-            cat_rows = [['Y \\ Z', 'A, one'], ['B', '0.9000']]
+            cat_rows = [['Y \\ Z (success %)', 'A, one'], ['B', '90.0000']]
             assert download_rows(page, '#sa-cat-csv-btn') == cat_rows
             page.locator('#sa-parcoords-obj-select').select_option('Selectivity')
             page.evaluate("""() => Plotly.restyle('sa-parcoords-container', {
@@ -155,9 +155,9 @@ def main():
             assert download_rows(report, '#report-importance-csv') == importance
             assert download_rows(report, '#report-shap-csv') == shap_rows
             report.locator('#report-cat-pair').select_option('X vs Y')
-            assert download_rows(report, '#report-cat-csv')[-1] == ['B', '0.5000']
+            assert download_rows(report, '#report-cat-csv')[-1] == ['B', '50.0000']
             report.locator('#report-cat-obj').select_option('Yield')
-            assert download_rows(report, '#report-cat-csv')[-1] == ['B', '0.7000']
+            assert download_rows(report, '#report-cat-csv')[-1] == ['B', '70.0000']
             report.locator('#report-parcoords-obj').select_option('Yield')
             report.evaluate("""() => Plotly.restyle('sa-report-parcoords', {
                 'dimensions[1].constraintrange': [[0.9, 1.1]]
